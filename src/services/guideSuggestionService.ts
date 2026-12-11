@@ -1,5 +1,9 @@
 import { LessonPlanState } from "../types/lessonPlan";
-import { STORAGE_KEYS, aplicarDisciplinaSelecionada } from "./configLinksService";
+import {
+  STORAGE_KEYS,
+  aplicarDisciplinaSelecionada,
+  obterTodasUrlsCurriculoConfiguradas,
+} from "./configLinksService";
 import {
   getSheetNames,
   obterTurmaHistoricaAlvo,
@@ -278,7 +282,8 @@ async function sugerirConteudosECurriculo(
         anoAtivo,
         bimestreAtivo,
         urlCurriculo,
-        data.componenteCurricular
+        data.componenteCurricular,
+        { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas() }
       );
       aulas = resultadoEscopo.aulas;
       abaUtilizada = resultadoEscopo.abaUtilizada;

@@ -13,6 +13,7 @@ import {
   ResumoProvaPaulista,
 } from "../../services/curriculumService";
 import { ColunaCurriculoOpcao } from "../../services/geminiScheduleService";
+import { obterTodasUrlsCurriculoConfiguradas } from "../../services/configLinksService";
 import { GeminiScheduleAssistant } from "../common/GeminiScheduleAssistant";
 
 const STORAGE_CURRICULO_URL_KEY = "planejador_url_planilha_curriculo";
@@ -75,7 +76,8 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
           anoAtivo,
           bimestreAtivo,
           urlCurriculo,
-          data.componenteCurricular
+          data.componenteCurricular,
+          { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas() }
         );
         if (ativo) {
           setAulasCurriculo(resultado.aulas);

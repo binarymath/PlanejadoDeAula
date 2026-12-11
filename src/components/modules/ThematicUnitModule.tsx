@@ -6,10 +6,14 @@ import {
   Square,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Link,
   CheckCircle2,
   RefreshCw,
   ArrowUpRight,
+  ArrowLeftRight,
+  LayoutGrid,
   X,
   AlertCircle,
   Search,
@@ -21,6 +25,7 @@ import { LessonPlanState } from "../../types/lessonPlan";
 import { getBimesterTitles } from "../../utils/bimesterHelper";
 import {
   AulaCurriculoItem,
+  AulaDoGrupoAE,
   DadosProvaPaulistaAE,
   DescritorProvaPaulista,
   GrupoAprendizagemEssencial,
@@ -33,10 +38,14 @@ import {
   formatarLinhaAprendizagemEssencial,
   formatarGrupoAprendizagemParaTexto,
   formatarResumoProvaPaulistaParaCopia,
+  formatarResumoBimestreProvaPaulistaParaCopia,
   extrairListaHabilidades,
 } from "../../services/curriculumService";
 
-import { STORAGE_KEYS } from "../../services/configLinksService";
+import {
+  STORAGE_KEYS,
+  obterTodasUrlsCurriculoConfiguradas,
+} from "../../services/configLinksService";
 
 const STORAGE_CURRICULO_URL_KEY = STORAGE_KEYS.CURRICULO;
 
@@ -59,8 +68,27 @@ const ROTULO_PRIORIDADE: Record<1 | 2 | 3, string> = {
   3: "Prioridade 3 (Complementar)",
 };
 
+const CORES_SEGMENTO_BARRA = [
+  "bg-slate-800",
+  "bg-indigo-600",
+  "bg-slate-600",
+  "bg-indigo-400",
+  "bg-slate-500",
+  "bg-indigo-800",
+  "bg-slate-400",
+];
+
 function chaveDescritor(d: DescritorProvaPaulista): string {
   return `${d.prioridade}|${d.codigo || ""}|${d.descricao}`;
+}
+
+function formatarFaixaAulas(aulas: AulaDoGrupoAE[]): string {
+  if (aulas.length === 0) return "";
+  const nums = Array.from(new Set(aulas.map((a) => a.numero))).sort((a, b) => a - b);
+  if (nums.length === 1) return `Aula ${nums[0]}`;
+  const min = nums[0];
+  const max = nums[nums.length - 1];
+  return `Aulas ${min} a ${max}`;
 }
 
 export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
@@ -91,7 +119,12 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
   const [selecionadasAE, setSelecionadasAE] = useState<Set<string>>(new Set());
   const [grupoDetalhes, setGrupoDetalhes] = useState<GrupoAprendizagemEssencial | null>(null);
   const [descritorModalSelecionado, setDescritorModalSelecionado] = useState<string | null>(null);
+  const [conteudoPPModalSelecionado, setConteudoPPModalSelecionado] = useState<string | null>(null);
+  const [somenteVinculoDiretoModal, setSomenteVinculoDiretoModal] = useState<boolean>(false);
+  const [modalMatrizAberto, setModalMatrizAberto] = useState<boolean>(false);
+  const [retornarParaMatriz, setRetornarParaMatriz] = useState<boolean>(false);
   const [copiadoResumo, setCopiadoResumo] = useState<boolean>(false);
+  const [copiadoMatrizCompleta, setCopiadoMatrizCompleta] = useState<boolean>(false);
   const [painelAberto, setPainelAberto] = useState<boolean>(true);
   const [filtroBusca, setFiltroBusca] = useState<string>("");
   const [filtroPP, setFiltroPP] = useState<FiltroProvaPaulista>("todas");
@@ -124,6 +157,12 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     setItensNaoVinculadosPP([]);
     setNaoVinculadosAbertos(false);
     setSelecionadasAE(new Set());
+    setGrupoDetalhes(null);
+    setModalMatrizAberto(false);
+    setRetornarParaMatriz(false);
+    setDescritorModalSelecionado(null);
+    setConteudoPPModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
     setRevisoesAbertas(false);
     setFiltroPP("todas");
   };
@@ -166,7 +205,10 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
         bimestreAtivo,
         url,
         componente,
-        { forcarAtualizacao }
+        {
+          forcarAtualizacao,
+          urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(),
+        }
       );
       if (requisicaoAtual !== requisicaoCurriculoRef.current) return;
 
@@ -179,7 +221,9 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
         : [];
       setGruposAE(grupos);
       setAulasSemAE(resultado.aulasSemAE);
-      setResumoProvaPaulista(resultado.possuiProvaPaulista ? resultado.provaPaulista || null : null);
+      setResumoProvaPaulista(
+        resultado.possuiAbaProvaPaulista ? resultado.provaPaulista || null : null
+      );
       setItensNaoVinculadosPP(naoVinculados);
       if (!resultado.possuiProvaPaulista) {
         setOpcoesFormatacao((prev) =>
@@ -198,7 +242,10 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       setBimestresDisponiveis(resultado.bimestresDisponiveis);
       setPlanilhaConectada(true);
       localStorage.setItem(STORAGE_CURRICULO_URL_KEY, url);
-      if (/escopo/i.test(resultado.abaUtilizada)) {
+      if (
+        /escopo/i.test(resultado.abaUtilizada) ||
+        resultado.provaPaulista?.origem === "aba_prova_paulista"
+      ) {
         localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, url);
       }
       if (urlAnterior !== url || forcarAtualizacao) {
@@ -294,11 +341,49 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
   const abrirModalGrupo = (
     grupo: GrupoAprendizagemEssencial,
-    descritorInicial?: DescritorProvaPaulista
+    descritorInicial?: DescritorProvaPaulista,
+    opcoes?: { vindoDaMatriz?: boolean }
   ) => {
     setGrupoDetalhes(grupo);
     setDescritorModalSelecionado(descritorInicial ? chaveDescritor(descritorInicial) : null);
+    setConteudoPPModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
     setCopiadoResumo(false);
+    if (opcoes?.vindoDaMatriz) {
+      setModalMatrizAberto(false);
+      setRetornarParaMatriz(true);
+    } else {
+      setRetornarParaMatriz(false);
+    }
+  };
+
+  const fecharModalGrupo = () => {
+    setGrupoDetalhes(null);
+    setDescritorModalSelecionado(null);
+    setConteudoPPModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
+    setRetornarParaMatriz(false);
+  };
+
+  const voltarParaMatrizCompleta = () => {
+    setGrupoDetalhes(null);
+    setDescritorModalSelecionado(null);
+    setConteudoPPModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
+    setRetornarParaMatriz(false);
+    setModalMatrizAberto(true);
+  };
+
+  const alternarDescritorModal = (chave: string) => {
+    setConteudoPPModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
+    setDescritorModalSelecionado((atual) => (atual === chave ? null : chave));
+  };
+
+  const alternarConteudoPPModal = (conteudo: string) => {
+    setDescritorModalSelecionado(null);
+    setSomenteVinculoDiretoModal(false);
+    setConteudoPPModalSelecionado((atual) => (atual === conteudo ? null : conteudo));
   };
 
   // Alterna uma AE no checkbox
@@ -336,14 +421,64 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     }
   };
 
+  const handleCopiarResumoMatrizCompleta = async () => {
+    try {
+      const texto = formatarResumoBimestreProvaPaulistaParaCopia({
+        disciplina: data.componenteCurricular || "",
+        ano: anoEscolarAtivo,
+        bimestre: bimestreAtivo,
+        abaEscopo: abaUtilizada,
+        resumoPP: resumoProvaPaulista,
+        grupos: gruposAE,
+      });
+      await navigator.clipboard.writeText(texto);
+      setCopiadoMatrizCompleta(true);
+      setTimeout(() => setCopiadoMatrizCompleta(false), 2000);
+    } catch {
+      // Fallback silencioso caso clipboard não esteja disponível
+    }
+  };
+
+  const indiceGrupoDetalhes = useMemo(() => {
+    if (!grupoDetalhes) return -1;
+    return gruposAE.findIndex((g) => g.id === grupoDetalhes.id);
+  }, [grupoDetalhes, gruposAE]);
+
+  const navegarGrupoModal = (direcao: -1 | 1) => {
+    if (indiceGrupoDetalhes < 0 || gruposAE.length <= 1) return;
+    const proximoIndice = (indiceGrupoDetalhes + direcao + gruposAE.length) % gruposAE.length;
+    const proximoGrupo = gruposAE[proximoIndice];
+    if (proximoGrupo) {
+      setGrupoDetalhes(proximoGrupo);
+      setDescritorModalSelecionado(null);
+      setConteudoPPModalSelecionado(null);
+      setSomenteVinculoDiretoModal(false);
+      setCopiadoResumo(false);
+    }
+  };
+
   useEffect(() => {
-    if (!grupoDetalhes) return;
-    const fecharComEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setGrupoDetalhes(null);
+    if (!grupoDetalhes && !modalMatrizAberto) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (grupoDetalhes) fecharModalGrupo();
+        else if (modalMatrizAberto) setModalMatrizAberto(false);
+        return;
+      }
+      if (!grupoDetalhes || gruposAE.length <= 1) return;
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        navegarGrupoModal(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        navegarGrupoModal(1);
+      }
     };
-    window.addEventListener("keydown", fecharComEscape);
-    return () => window.removeEventListener("keydown", fecharComEscape);
-  }, [grupoDetalhes]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [grupoDetalhes, modalMatrizAberto, indiceGrupoDetalhes, gruposAE]);
 
   // Marcar todas as AEs do bimestre
   const handleSelectAll = () => {
@@ -379,6 +514,22 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       ),
     [gruposComPP]
   );
+
+  const totaisPrioridadesBimestre = useMemo(() => {
+    let p1 = 0;
+    let p2 = 0;
+    let p3 = 0;
+    let conteudos = 0;
+    gruposComPP.forEach((g) => {
+      const pp = g.provaPaulista;
+      if (!pp) return;
+      p1 += pp.prioridade1.length;
+      p2 += pp.prioridade2.length;
+      p3 += pp.prioridade3.length;
+      conteudos += pp.conteudosAvaliados.length;
+    });
+    return { p1, p2, p3, totalDescritores: p1 + p2 + p3, conteudos };
+  }, [gruposComPP]);
 
   // Filtro de busca + filtros rápidos da Prova Paulista
   const gruposFiltrados = useMemo(() => {
@@ -447,15 +598,70 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     [descritoresModal, descritorModalSelecionado]
   );
 
+  const contagemVinculosDescritorAtivo = useMemo(() => {
+    if (!grupoDetalhes || !descritorModalSelecionado) {
+      return { total: 0, diretas: 0, herdadas: 0 };
+    }
+    let diretas = 0;
+    let herdadas = 0;
+    grupoDetalhes.aulas.forEach((aula) => {
+      const vinculo = aula.descritoresProvaPaulista?.find(
+        (v) => chaveDescritor(v.descritor) === descritorModalSelecionado
+      );
+      if (!vinculo) return;
+      if (vinculo.tipoVinculo === "direto") diretas += 1;
+      else herdadas += 1;
+    });
+    return { total: diretas + herdadas, diretas, herdadas };
+  }, [grupoDetalhes, descritorModalSelecionado]);
+
   const aulasModalVisiveis = useMemo(() => {
     if (!grupoDetalhes) return [];
+
+    if (conteudoPPModalSelecionado) {
+      const correspondentes = grupoDetalhes.aulas.filter((aula) =>
+        aula.conteudosAvaliadosVinculados?.includes(conteudoPPModalSelecionado)
+      );
+      return correspondentes.length > 0 ? correspondentes : grupoDetalhes.aulas;
+    }
+
     if (!descritorModalSelecionado) return grupoDetalhes.aulas;
-    return grupoDetalhes.aulas.filter((aula) =>
-      aula.descritoresProvaPaulista?.some(
+
+    const filtradas = grupoDetalhes.aulas.filter((aula) => {
+      const vinculo = aula.descritoresProvaPaulista?.find(
         (v) => chaveDescritor(v.descritor) === descritorModalSelecionado
-      )
+      );
+      if (!vinculo) return false;
+      if (somenteVinculoDiretoModal && vinculo.tipoVinculo !== "direto") return false;
+      return true;
+    });
+
+    // Prioriza aulas com vínculo direto mantendo a ordem numérica dentro de cada grupo
+    return [...filtradas].sort((a, b) => {
+      const vA = a.descritoresProvaPaulista?.find(
+        (v) => chaveDescritor(v.descritor) === descritorModalSelecionado
+      );
+      const vB = b.descritoresProvaPaulista?.find(
+        (v) => chaveDescritor(v.descritor) === descritorModalSelecionado
+      );
+      const pA = vA?.tipoVinculo === "direto" ? 0 : 1;
+      const pB = vB?.tipoVinculo === "direto" ? 0 : 1;
+      if (pA !== pB) return pA - pB;
+      return a.numero - b.numero;
+    });
+  }, [
+    grupoDetalhes,
+    descritorModalSelecionado,
+    conteudoPPModalSelecionado,
+    somenteVinculoDiretoModal,
+  ]);
+
+  const conteudoPPAtivoTemVinculoDireto = useMemo(() => {
+    if (!grupoDetalhes || !conteudoPPModalSelecionado) return false;
+    return grupoDetalhes.aulas.some((aula) =>
+      aula.conteudosAvaliadosVinculados?.includes(conteudoPPModalSelecionado)
     );
-  }, [grupoDetalhes, descritorModalSelecionado]);
+  }, [grupoDetalhes, conteudoPPModalSelecionado]);
 
   // Descrição dinâmica da dica do campo de texto
   const descricaoCamposIncluidos = useMemo(() => {
@@ -469,7 +675,10 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     return `${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}`;
   }, [opcoesFormatacao]);
 
-  const temProvaPaulista = Boolean(resumoProvaPaulista);
+  const temAbaProvaPaulista = Boolean(resumoProvaPaulista);
+  const temProvaPaulista = Boolean(
+    resumoProvaPaulista && resumoProvaPaulista.totalAEsVinculadas > 0
+  );
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
@@ -507,7 +716,9 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                 ({gruposAE.length} {gruposAE.length === 1 ? "AE" : "AEs"}
                 {totalAulasBimestre > 0 ? ` · ${totalAulasBimestre} aulas` : ""}
                 {gruposComPP.length > 0 && resumoProvaPaulista
-                  ? ` · Prova Paulista: ${resumoProvaPaulista.totalQuestoesProva} questões`
+                  ? resumoProvaPaulista.totalQuestoesProva > 0
+                    ? ` · Prova Paulista: ${resumoProvaPaulista.totalQuestoesProva} questões`
+                    : ` · Prova Paulista / SARESP: ${gruposComPP.length} ${gruposComPP.length === 1 ? "AE" : "AEs"}`
                   : ""}
                 )
               </span>
@@ -577,10 +788,21 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                       <span className="text-slate-300">|</span>
                       {gruposComPP.length > 0 ? (
                         <span>
-                          Prova Paulista:{" "}
-                          <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
-                          ({resumoProvaPaulista.totalQuestoesProva} questões · {gruposComPP.length}{" "}
-                          {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"})
+                          {resumoProvaPaulista.origem === "colunas_escopo" ? (
+                            <>
+                              Matriz Prova Paulista / SARESP:{" "}
+                              <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
+                              ({gruposComPP.length}{" "}
+                              {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"} por aula)
+                            </>
+                          ) : (
+                            <>
+                              Prova Paulista:{" "}
+                              <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
+                              ({resumoProvaPaulista.totalQuestoesProva} questões · {gruposComPP.length}{" "}
+                              {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"})
+                            </>
+                          )}
                         </span>
                       ) : (
                         <span className="text-slate-500">
@@ -644,28 +866,45 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
             {!conectandoPlanilha && planilhaConectada && gruposComPP.length > 0 && resumoProvaPaulista && (
               <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wide text-slate-700">
-                    Peso na Prova Paulista ({resumoProvaPaulista.totalQuestoesProva} questões) — clique para inspecionar
-                  </span>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                      {resumoProvaPaulista.totalQuestoesProva > 0
+                        ? `Peso na Prova Paulista (${resumoProvaPaulista.totalQuestoesProva} questões) — clique para inspecionar`
+                        : `Matriz Avaliativa (${resumoProvaPaulista.abaUtilizada}) — clique para inspecionar`}
+                    </span>
 
-                  {temDescritoresPP && (
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-rose-500" /> P1 Alta
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-amber-500" /> P2 Média
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2 h-2 rounded-full bg-sky-500" /> P3 Complementar
-                      </span>
-                    </div>
-                  )}
+                    {temDescritoresPP && (
+                      <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-rose-500" /> P1 Alta
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-amber-500" /> P2 Média
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-sky-500" /> P3 Complementar
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setModalMatrizAberto(true)}
+                    aria-haspopup="dialog"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-md text-[11px] font-semibold transition-colors"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Ver matriz completa</span>
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {gruposComPP.map((g) => {
                     const pp = g.provaPaulista!;
+                    const qtdDesc =
+                      pp.prioridade1.length + pp.prioridade2.length + pp.prioridade3.length;
+                    const temQuestoes = pp.totalQuestoesProva > 0;
                     return (
                       <button
                         key={`mapa-${g.id}`}
@@ -679,15 +918,27 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                             {g.codigoAE || g.id}
                           </span>
                           <span className="font-medium text-slate-600">
-                            {pp.questoes} {pp.questoes === 1 ? "questão" : "questões"} ({pp.percentualProva}%)
+                            {temQuestoes
+                              ? `${pp.questoes} ${pp.questoes === 1 ? "questão" : "questões"} (${pp.percentualProva}%)`
+                              : qtdDesc > 0
+                                ? `${qtdDesc} ${qtdDesc === 1 ? "descritor" : "descritores"}`
+                                : `${pp.conteudosAvaliados.length} ${pp.conteudosAvaliados.length === 1 ? "tópico" : "tópicos"}`}
                           </span>
                         </div>
-                        <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-slate-700 rounded-full transition-all"
-                            style={{ width: `${Math.min(100, Math.max(4, pp.percentualProva))}%` }}
-                          />
-                        </div>
+                        {temQuestoes ? (
+                          <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-slate-700 rounded-full transition-all"
+                              style={{ width: `${Math.min(100, Math.max(4, pp.percentualProva))}%` }}
+                            />
+                          </div>
+                        ) : (
+                          <p className="text-[10.5px] text-slate-500 truncate">
+                            {g.aulasCount} {g.aulasCount === 1 ? "aula" : "aulas"} ·{" "}
+                            {pp.conteudosAvaliados.length}{" "}
+                            {pp.conteudosAvaliados.length === 1 ? "conteúdo avaliado" : "conteúdos avaliados"}
+                          </p>
+                        )}
                       </button>
                     );
                   })}
@@ -868,7 +1119,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
             {/* Lista Compacta de Cards (clique abre o Card Modal Unificado) */}
             {!conectandoPlanilha && gruposAE.length > 0 && (
-              <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+              <div className="space-y-2">
                 {gruposFiltrados.length === 0 ? (
                   <p className="text-xs text-slate-500 italic py-4 text-center bg-white rounded-lg border border-slate-200">
                     Nenhuma Aprendizagem Essencial corresponde aos filtros ativos.
@@ -934,7 +1185,9 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
                             {pp ? (
                               <span className="font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
-                                Prova Paulista: {pp.questoes} {pp.questoes === 1 ? "questão" : "questões"} ({pp.percentualProva}%)
+                                {pp.totalQuestoesProva > 0
+                                  ? `Prova Paulista: ${pp.questoes} ${pp.questoes === 1 ? "questão" : "questões"} (${pp.percentualProva}%)`
+                                  : `Prova Paulista / SARESP: ${pp.conteudosAvaliados.length} ${pp.conteudosAvaliados.length === 1 ? "tópico" : "tópicos"}`}
                               </span>
                             ) : gruposComPP.length > 0 ? (
                               <span className="text-slate-400 px-1">
@@ -1017,7 +1270,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                     <p className="text-[11px] text-slate-500">
                       Estas aulas constam na aba <strong>{abaUtilizada}</strong> sem código de AE preenchido (revisões ou quizzes) e não são inseridas automaticamente no campo de AEs.
                     </p>
-                    <ol className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    <ol className="space-y-2">
                       {aulasSemAE.map((aula) => {
                         const habs = extrairListaHabilidades(aula.habilidades);
                         return (
@@ -1132,106 +1385,308 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
         </p>
       </div>
 
-      {/* Card Modal Unificado: Prova Paulista + Descritores (esquerda) e Aulas do Escopo ligadas (direita) */}
+      {/* Card Modal Unificado: Prova Paulista + Descritores/Conteúdos Avaliados (esquerda) e Aulas do Escopo ligadas (direita) */}
       {grupoDetalhes && (
         <div
           className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setGrupoDetalhes(null);
+            if (event.target === event.currentTarget) fecharModalGrupo();
           }}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="aprendizagem-modal-title"
-            className="bg-white rounded-xl w-full max-w-[min(94vw,76rem)] shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+            className="bg-white rounded-xl w-full max-w-[min(95vw,78rem)] shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
           >
-            {/* Cabeçalho do Modal com Métricas Claras */}
+            {/* Cabeçalho do Modal com Navegação, Pareamento de Abas e Distribuição de Indicadores */}
             <header className="px-5 py-4 bg-white border-b border-slate-200 space-y-3">
               <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 space-y-1">
-                  <p className="text-[11px] font-medium text-slate-500">
-                    {abaUtilizada ? `${abaUtilizada} · ` : ""}
-                    {data.componenteCurricular || "Componente curricular"}
-                    {anoEscolarAtivo ? ` · ${anoEscolarAtivo}` : ""}
-                    {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
-                  </p>
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500">
+                    {retornarParaMatriz && (
+                      <button
+                        type="button"
+                        onClick={voltarParaMatrizCompleta}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-semibold transition-colors"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                        <span>Matriz completa</span>
+                      </button>
+                    )}
+
+                    <span className="inline-flex items-center gap-1.5 flex-wrap">
+                      {abaUtilizada && <span className="font-semibold text-slate-700">{abaUtilizada}</span>}
+                      {grupoDetalhes.provaPaulista && resumoProvaPaulista && (
+                        <>
+                          <ArrowLeftRight className="w-3 h-3 text-slate-400" />
+                          <span
+                            className="font-semibold text-slate-700"
+                            title={
+                              resumoProvaPaulista.pareamentoPorPrefixoTruncado
+                                ? "Aba vinculada automaticamente (nome truncado no limite de 31 caracteres da planilha)"
+                                : undefined
+                            }
+                          >
+                            {resumoProvaPaulista.abaUtilizada}
+                          </span>
+                        </>
+                      )}
+                      <span>
+                        · {data.componenteCurricular || "Componente curricular"}
+                        {anoEscolarAtivo ? ` · ${anoEscolarAtivo}` : ""}
+                        {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
+                      </span>
+                    </span>
+                  </div>
+
                   <h2 id="aprendizagem-modal-title" className="text-base font-bold leading-snug text-slate-900">
                     {grupoDetalhes.aprendizagemEssencial}
                   </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setGrupoDetalhes(null)}
-                  aria-label="Fechar detalhes"
-                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
 
-              {/* Faixa de Resumo Rápido */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="px-2.5 py-1 bg-slate-100 text-slate-800 rounded-md font-semibold">
-                    {grupoDetalhes.aulas.length}{" "}
-                    {grupoDetalhes.aulas.length === 1 ? "aula no Escopo" : "aulas no Escopo"}
-                  </span>
-
-                  {grupoDetalhes.provaPaulista ? (
-                    <span className="inline-flex items-center gap-2 px-2.5 py-1 bg-slate-100 text-slate-800 rounded-md font-semibold">
-                      <span>
-                        Prova Paulista: {grupoDetalhes.provaPaulista.questoes} de{" "}
-                        {grupoDetalhes.provaPaulista.totalQuestoesProva} questões (
-                        {grupoDetalhes.provaPaulista.percentualProva}%)
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {gruposAE.length > 1 && indiceGrupoDetalhes >= 0 && (
+                    <div className="hidden sm:inline-flex items-center bg-slate-50 border border-slate-200 rounded-md overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => navegarGrupoModal(-1)}
+                        title="Aprendizagem anterior (seta esquerda)"
+                        aria-label="Aprendizagem anterior"
+                        className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <span className="px-2 text-[11px] font-semibold text-slate-600 tabular-nums border-x border-slate-200">
+                        {indiceGrupoDetalhes + 1} / {gruposAE.length}
                       </span>
-                      <span className="hidden sm:inline-block w-16 h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                        <span
-                          className="block h-full bg-slate-700 rounded-full"
-                          style={{
-                            width: `${Math.min(100, Math.max(6, grupoDetalhes.provaPaulista.percentualProva))}%`,
-                          }}
-                        />
-                      </span>
-                    </span>
-                  ) : temProvaPaulista ? (
-                    <span className="px-2.5 py-1 bg-slate-50 border border-slate-200 text-slate-500 rounded-md">
-                      Fora da matriz da Prova Paulista
-                    </span>
-                  ) : null}
-
-                  {descritoresModal.length > 0 && (
-                    <span className="px-2.5 py-1 bg-slate-50 border border-slate-200 text-slate-700 rounded-md font-medium">
-                      {descritoresModal.length}{" "}
-                      {descritoresModal.length === 1 ? "descritor" : "descritores"}
-                    </span>
+                      <button
+                        type="button"
+                        onClick={() => navegarGrupoModal(1)}
+                        title="Próxima aprendizagem (seta direita)"
+                        aria-label="Próxima aprendizagem"
+                        className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
                   )}
-                </div>
 
-                {grupoDetalhes.provaPaulista && (
                   <button
                     type="button"
-                    onClick={handleCopiarResumoPP}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-semibold transition-colors"
+                    onClick={fecharModalGrupo}
+                    aria-label="Fechar detalhes"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md"
                   >
-                    {copiadoResumo ? (
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Grade Estruturada de Métricas (Escopo × Prova Paulista) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-0.5">
+                {/* Bloco 1: Cobertura no Escopo */}
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Escopo Curricular
+                  </p>
+                  <p className="text-xs font-bold text-slate-900">
+                    {grupoDetalhes.aulas.length}{" "}
+                    {grupoDetalhes.aulas.length === 1 ? "aula prevista" : "aulas previstas"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {formatarFaixaAulas(grupoDetalhes.aulas)}
+                    {totalAulasBimestre > 0
+                      ? ` · ${Math.round((grupoDetalhes.aulas.length / totalAulasBimestre) * 100)}% do bimestre`
+                      : ""}
+                  </p>
+                </div>
+
+                {/* Bloco 2: Peso na Prova Paulista */}
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Prova Paulista
+                  </p>
+                  {grupoDetalhes.provaPaulista ? (
+                    grupoDetalhes.provaPaulista.totalQuestoesProva > 0 ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-slate-800" />
-                        <span>Resumo copiado</span>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-xs font-bold text-slate-900">
+                            {grupoDetalhes.provaPaulista.questoes} de{" "}
+                            {grupoDetalhes.provaPaulista.totalQuestoesProva}{" "}
+                            {grupoDetalhes.provaPaulista.questoes === 1 ? "questão" : "questões"}
+                          </p>
+                          <span className="text-xs font-bold text-indigo-700">
+                            {grupoDetalhes.provaPaulista.percentualProva}%
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-slate-700 rounded-full transition-all"
+                            style={{
+                              width: `${Math.min(100, Math.max(6, grupoDetalhes.provaPaulista.percentualProva))}%`,
+                            }}
+                          />
+                        </div>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5 text-slate-500" />
-                        <span>Copiar resumo da Prova Paulista</span>
+                        <p className="text-xs font-bold text-slate-900">
+                          Matriz vinculada por aula
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {grupoDetalhes.provaPaulista.conteudosAvaliados.length}{" "}
+                          {grupoDetalhes.provaPaulista.conteudosAvaliados.length === 1
+                            ? "conteúdo avaliado"
+                            : "conteúdos avaliados"}{" "}
+                          na aba {resumoProvaPaulista?.abaUtilizada || abaUtilizada}
+                        </p>
                       </>
-                    )}
-                  </button>
-                )}
+                    )
+                  ) : temProvaPaulista ? (
+                    <>
+                      <p className="text-xs font-semibold text-slate-600">
+                        Não avaliada nesta prova
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Sem questões atribuídas na matriz ativa
+                      </p>
+                    </>
+                  ) : temAbaProvaPaulista && resumoProvaPaulista ? (
+                    <>
+                      <p className="text-xs font-semibold text-slate-600">
+                        Sem matriz neste período
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate" title={`Disponível: ${resumoProvaPaulista.anosDisponiveis.join(", ")} · ${resumoProvaPaulista.bimestresDisponiveis.join(", ")}`}>
+                        Aba cobre: {resumoProvaPaulista.anosDisponiveis.join(", ")}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs font-semibold text-slate-600">
+                        Somente Escopo
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Disciplina sem aba de Prova Paulista
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                {/* Bloco 3: Foco Avaliativo (Descritores ou Conteúdos Avaliados) */}
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    {descritoresModal.length > 0 ? "Descritores SAEB" : "Foco Avaliativo"}
+                  </p>
+                  {grupoDetalhes.provaPaulista ? (
+                    descritoresModal.length > 0 ? (
+                      <>
+                        <p className="text-xs font-bold text-slate-900">
+                          {descritoresModal.length}{" "}
+                          {descritoresModal.length === 1 ? "descritor vinculado" : "descritores vinculados"}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                          {grupoDetalhes.provaPaulista.prioridade1.length > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                              P1: {grupoDetalhes.provaPaulista.prioridade1.length}
+                            </span>
+                          )}
+                          {grupoDetalhes.provaPaulista.prioridade2.length > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                              P2: {grupoDetalhes.provaPaulista.prioridade2.length}
+                            </span>
+                          )}
+                          {grupoDetalhes.provaPaulista.prioridade3.length > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                              P3: {grupoDetalhes.provaPaulista.prioridade3.length}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-bold text-slate-900">
+                          {grupoDetalhes.provaPaulista.conteudosAvaliados.length}{" "}
+                          {grupoDetalhes.provaPaulista.conteudosAvaliados.length === 1
+                            ? "conteúdo avaliado"
+                            : "conteúdos avaliados"}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Matriz direta por tópicos (sem P1–P3)
+                        </p>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <p className="text-xs font-bold text-slate-900">
+                        {grupoDetalhes.conteudos.length}{" "}
+                        {grupoDetalhes.conteudos.length === 1 ? "objeto" : "objetos"}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Mapeados no Escopo Curricular
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                {/* Bloco 4: Habilidades & Ações Rápidas */}
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg flex flex-col justify-between gap-1">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      Cobertura BNCC
+                    </p>
+                    <p className="text-xs font-bold text-slate-900">
+                      {grupoDetalhes.habilidades.length}{" "}
+                      {grupoDetalhes.habilidades.length === 1 ? "habilidade" : "habilidades"} ·{" "}
+                      {grupoDetalhes.conteudos.length}{" "}
+                      {grupoDetalhes.conteudos.length === 1 ? "objeto" : "objetos"}
+                    </p>
+                  </div>
+                  {grupoDetalhes.provaPaulista && (
+                    <button
+                      type="button"
+                      onClick={handleCopiarResumoPP}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded text-[11px] font-semibold transition-colors w-full"
+                    >
+                      {copiadoResumo ? (
+                        <>
+                          <Check className="w-3 h-3 text-slate-800" />
+                          <span>Resumo copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 text-slate-500" />
+                          <span>Copiar resumo da Prova Paulista</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </header>
 
-            {/* Corpo do Modal: 2 Colunas Integradas (Prova Paulista à esquerda + Aulas à direita) */}
+            {/* Corpo do Modal: 2 Colunas Integradas (Prova Paulista à esquerda + Aulas do Escopo à direita) */}
             <div className="flex-1 overflow-y-auto bg-slate-50/60 p-5">
+              {/* Aviso diagnóstico limpo quando a aba Prova Paulista existe, mas não tem matriz para este Ano/Bimestre */}
+              {!grupoDetalhes.provaPaulista && temAbaProvaPaulista && !temProvaPaulista && resumoProvaPaulista && (
+                <div className="mb-4 flex items-start gap-2.5 p-3 bg-white border border-slate-200 rounded-lg text-xs text-slate-600">
+                  <AlertCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                  <p>
+                    A aba <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong> foi identificada na planilha, mas não possui matriz cadastrada para{" "}
+                    <strong className="text-slate-800">
+                      {anoEscolarAtivo || "este ano"}
+                      {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
+                    </strong>
+                    {resumoProvaPaulista.anosDisponiveis.length > 0
+                      ? ` (disponível na aba: ${resumoProvaPaulista.anosDisponiveis.join(", ")} · ${resumoProvaPaulista.bimestresDisponiveis.join(", ")}).`
+                      : "."}
+                  </p>
+                </div>
+              )}
+
               <div
                 className={
                   grupoDetalhes.provaPaulista
@@ -1239,253 +1694,438 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                     : "space-y-5"
                 }
               >
-                {/* Coluna Esquerda: Prova Paulista, Descritores (filtro interativo) e Conteúdos Avaliados */}
+                {/* Coluna Esquerda: Matriz da Prova Paulista (Descritores P1/P2/P3 + Conteúdos Avaliados interativos) */}
                 {grupoDetalhes.provaPaulista && (
                   <aside className="lg:col-span-5 lg:sticky lg:top-0 space-y-4">
-                    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                        <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
-                            Descritores da Prova Paulista
-                          </h3>
-                          {descritoresModal.length > 0 && (
+                    {/* Bloco de Descritores (renderizado no topo quando a disciplina possui P1/P2/P3) */}
+                    {descritoresModal.length > 0 && (
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                          <div>
+                            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                              Descritores da Prova Paulista ({descritoresModal.length})
+                            </h3>
                             <p className="text-[11px] text-slate-500 mt-0.5">
-                              Clique em um descritor para filtrar as aulas ao lado
+                              Clique em um descritor para filtrar as aulas do Escopo ao lado
                             </p>
+                          </div>
+                          {descritorModalSelecionado && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDescritorModalSelecionado(null);
+                                setSomenteVinculoDiretoModal(false);
+                              }}
+                              className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2 shrink-0"
+                            >
+                              Ver todos
+                            </button>
                           )}
                         </div>
-                        {descritorModalSelecionado && (
-                          <button
-                            type="button"
-                            onClick={() => setDescritorModalSelecionado(null)}
-                            className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2"
-                          >
-                            Ver todos
-                          </button>
-                        )}
-                      </div>
 
-                      {descritoresModal.length > 0 ? (
-                        <ul className="space-y-2">
-                          {descritoresModal.map((desc, idx) => {
-                            const chave = chaveDescritor(desc);
-                            const ativo = descritorModalSelecionado === chave;
-                            const qtdAulasDiretas = grupoDetalhes.aulas.filter((a) =>
-                              a.descritoresProvaPaulista?.some(
-                                (v) => chaveDescritor(v.descritor) === chave && v.tipoVinculo === "direto"
-                              )
+                        <div className="space-y-3">
+                          {(
+                            [
+                              { nivel: 1 as const, lista: grupoDetalhes.provaPaulista.prioridade1 },
+                              { nivel: 2 as const, lista: grupoDetalhes.provaPaulista.prioridade2 },
+                              { nivel: 3 as const, lista: grupoDetalhes.provaPaulista.prioridade3 },
+                            ]
+                          )
+                            .filter((sec) => sec.lista.length > 0)
+                            .map((sec) => (
+                              <div key={`grupo-p-${sec.nivel}`} className="space-y-1.5">
+                                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                                  <span
+                                    className={`w-2 h-2 rounded-full ${COR_PONTO_PRIORIDADE[sec.nivel]}`}
+                                  />
+                                  <span>{ROTULO_PRIORIDADE[sec.nivel]}</span>
+                                  <span className="text-slate-400 font-medium">
+                                    ({sec.lista.length})
+                                  </span>
+                                </div>
+
+                                <ul className="space-y-1.5">
+                                  {sec.lista.map((desc, idx) => {
+                                    const chave = chaveDescritor(desc);
+                                    const ativo = descritorModalSelecionado === chave;
+                                    const qtdAulasDiretas = grupoDetalhes.aulas.filter((a) =>
+                                      a.descritoresProvaPaulista?.some(
+                                        (v) =>
+                                          chaveDescritor(v.descritor) === chave &&
+                                          v.tipoVinculo === "direto"
+                                      )
+                                    ).length;
+
+                                    return (
+                                      <li key={`${chave}-${idx}`}>
+                                        <button
+                                          type="button"
+                                          onClick={() => alternarDescritorModal(chave)}
+                                          aria-pressed={ativo}
+                                          className={`w-full text-left p-3 rounded-lg border transition-all space-y-1.5 ${
+                                            ativo
+                                              ? "bg-slate-100 border-slate-500 ring-1 ring-slate-300"
+                                              : "bg-slate-50/50 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-1.5">
+                                              {desc.codigo ? (
+                                                <span className="font-mono text-[11px] font-bold text-slate-900 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                                                  {desc.nivel ? `${desc.nivel} · ` : ""}
+                                                  {desc.codigo}
+                                                </span>
+                                              ) : (
+                                                <span className="text-[11px] font-semibold text-slate-700">
+                                                  P{desc.prioridade}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <span
+                                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                                qtdAulasDiretas > 0
+                                                  ? "bg-white border border-slate-200 text-slate-700"
+                                                  : "text-slate-400"
+                                              }`}
+                                            >
+                                              {qtdAulasDiretas > 0
+                                                ? `${qtdAulasDiretas} ${qtdAulasDiretas === 1 ? "aula direta" : "aulas diretas"}`
+                                                : "Toda a AE"}
+                                            </span>
+                                          </div>
+
+                                          <p className="text-xs text-slate-700 leading-relaxed">
+                                            {desc.descricao}
+                                          </p>
+                                        </button>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Conteúdos Avaliados na Prova Paulista (interativo em todas as disciplinas; promovido ao topo quando não há P1–P3) */}
+                    {grupoDetalhes.provaPaulista.conteudosAvaliados.length > 0 && (
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                          <div>
+                            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                              Conteúdos Avaliados na Prova Paulista (
+                              {grupoDetalhes.provaPaulista.conteudosAvaliados.length})
+                            </h3>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Clique em um tópico para destacar as aulas do Escopo relacionadas
+                            </p>
+                          </div>
+                          {conteudoPPModalSelecionado && (
+                            <button
+                              type="button"
+                              onClick={() => setConteudoPPModalSelecionado(null)}
+                              className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2 shrink-0"
+                            >
+                              Ver todos
+                            </button>
+                          )}
+                        </div>
+
+                        <ul className="space-y-1.5">
+                          {grupoDetalhes.provaPaulista.conteudosAvaliados.map((item, idx) => {
+                            const ativo = conteudoPPModalSelecionado === item;
+                            const qtdAulasRelacionadas = grupoDetalhes.aulas.filter((a) =>
+                              a.conteudosAvaliadosVinculados?.includes(item)
                             ).length;
 
                             return (
-                              <li key={`${chave}-${idx}`}>
+                              <li key={idx}>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setDescritorModalSelecionado((atual) =>
-                                      atual === chave ? null : chave
-                                    )
-                                  }
+                                  onClick={() => alternarConteudoPPModal(item)}
                                   aria-pressed={ativo}
-                                  className={`w-full text-left p-3 rounded-lg border transition-all space-y-1.5 ${
+                                  className={`w-full text-left p-2.5 rounded-lg border transition-all flex items-start justify-between gap-2.5 ${
                                     ativo
                                       ? "bg-slate-100 border-slate-500 ring-1 ring-slate-300"
-                                      : "bg-slate-50/50 border-slate-200 hover:bg-slate-50 hover:border-slate-300"
+                                      : "bg-slate-50/50 border-slate-200/80 hover:bg-slate-50 hover:border-slate-300"
                                   }`}
                                 >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-1.5">
-                                      <span
-                                        className={`w-2 h-2 rounded-full ${COR_PONTO_PRIORIDADE[desc.prioridade]}`}
-                                      />
-                                      <span className="text-[11px] font-semibold text-slate-600">
-                                        {ROTULO_PRIORIDADE[desc.prioridade]}
-                                      </span>
-                                    </div>
-                                    <span className="text-[10px] font-medium text-slate-500">
-                                      {qtdAulasDiretas > 0
-                                        ? `${qtdAulasDiretas} ${qtdAulasDiretas === 1 ? "aula direta" : "aulas diretas"}`
-                                        : "Toda a AE"}
-                                    </span>
-                                  </div>
+                                  <span className="flex items-start gap-2 text-xs text-slate-700 leading-relaxed min-w-0">
+                                    <span
+                                      className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        ativo ? "bg-indigo-600" : "bg-slate-400"
+                                      }`}
+                                    />
+                                    <span>{item}</span>
+                                  </span>
 
-                                  <div className="flex items-start gap-2">
-                                    {desc.codigo && (
-                                      <span className="font-mono text-[11px] font-bold text-slate-900 bg-white border border-slate-200 px-1.5 py-0.5 rounded shrink-0">
-                                        {desc.nivel ? `${desc.nivel} · ` : ""}
-                                        {desc.codigo}
-                                      </span>
-                                    )}
-                                    <p className="text-xs text-slate-700 leading-relaxed">
-                                      {desc.descricao}
-                                    </p>
-                                  </div>
+                                  <span
+                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap ${
+                                      qtdAulasRelacionadas > 0
+                                        ? "bg-white border border-slate-200 text-slate-700"
+                                        : "text-slate-400"
+                                    }`}
+                                  >
+                                    {qtdAulasRelacionadas > 0
+                                      ? `${qtdAulasRelacionadas} ${qtdAulasRelacionadas === 1 ? "aula" : "aulas"}`
+                                      : "Toda a AE"}
+                                  </span>
                                 </button>
                               </li>
                             );
                           })}
                         </ul>
-                      ) : (
-                        <p className="text-xs text-slate-500 leading-relaxed">
-                          Esta disciplina não possui descritores SAEB/SARESP vinculados nesta matriz. Utilize os <strong>Conteúdos Avaliados</strong> abaixo para orientar o foco das aulas.
-                        </p>
-                      )}
-                    </div>
 
-                    {/* Conteúdos Avaliados na Prova Paulista */}
-                    {grupoDetalhes.provaPaulista.conteudosAvaliados.length > 0 && (
-                      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
-                        <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800 pb-2 border-b border-slate-100">
-                          Conteúdos Avaliados ({grupoDetalhes.provaPaulista.conteudosAvaliados.length})
-                        </h3>
-                        <ul className="space-y-1.5">
-                          {grupoDetalhes.provaPaulista.conteudosAvaliados.map((item, idx) => (
-                            <li
-                              key={idx}
-                              className="flex items-start gap-2 text-xs text-slate-700 leading-relaxed"
-                            >
-                              <span className="text-slate-400 mt-0.5">•</span>
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
+                        {descritoresModal.length === 0 && (
+                          <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100 leading-relaxed">
+                            Esta disciplina organiza a matriz da Prova Paulista diretamente pelos conteúdos avaliados acima (sem códigos SAEB P1–P3).
+                          </p>
+                        )}
                       </div>
                     )}
                   </aside>
                 )}
 
-                {/* Coluna Direita: Aulas do Escopo (com descritores vinculados em cada aula) */}
+                {/* Coluna Direita: Aulas do Escopo (com separação clara entre Escopo Curricular e Vínculo com a Prova Paulista) */}
                 <div className={grupoDetalhes.provaPaulista ? "lg:col-span-7 space-y-4" : "space-y-4"}>
                   <section className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
                         Aulas do Escopo ({aulasModalVisiveis.length}
-                        {descritorModalSelecionado ? ` de ${grupoDetalhes.aulas.length}` : ""})
+                        {descritorModalSelecionado || conteudoPPModalSelecionado
+                          ? ` de ${grupoDetalhes.aulas.length}`
+                          : ""}
+                        )
                       </h3>
 
-                      {descritorModalAtivo && (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-200/80 text-slate-800 rounded-md text-[11px] font-medium">
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${COR_PONTO_PRIORIDADE[descritorModalAtivo.prioridade]}`}
-                          />
-                          <span>
-                            Filtrando por P{descritorModalAtivo.prioridade}
-                            {descritorModalAtivo.codigo ? ` · ${descritorModalAtivo.codigo}` : ""}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {/* Toggle Vínculo Direto vs. Todas quando o descritor tem ambos os tipos */}
+                        {descritorModalAtivo &&
+                          contagemVinculosDescritorAtivo.diretas > 0 &&
+                          contagemVinculosDescritorAtivo.herdadas > 0 && (
+                            <div className="inline-flex items-center bg-white border border-slate-200 rounded-md p-0.5 text-[10.5px]">
+                              <button
+                                type="button"
+                                onClick={() => setSomenteVinculoDiretoModal(false)}
+                                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                  !somenteVinculoDiretoModal
+                                    ? "bg-slate-800 text-white"
+                                    : "text-slate-600 hover:text-slate-900"
+                                }`}
+                              >
+                                Todas ({contagemVinculosDescritorAtivo.total})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSomenteVinculoDiretoModal(true)}
+                                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                  somenteVinculoDiretoModal
+                                    ? "bg-slate-800 text-white"
+                                    : "text-slate-600 hover:text-slate-900"
+                                }`}
+                              >
+                                Vínculo direto ({contagemVinculosDescritorAtivo.diretas})
+                              </button>
+                            </div>
+                          )}
+
+                        {descritorModalAtivo && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-200/80 text-slate-800 rounded-md text-[11px] font-medium">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${COR_PONTO_PRIORIDADE[descritorModalAtivo.prioridade]}`}
+                            />
+                            <span>
+                              Filtrando por P{descritorModalAtivo.prioridade}
+                              {descritorModalAtivo.codigo ? ` · ${descritorModalAtivo.codigo}` : ""}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDescritorModalSelecionado(null);
+                                setSomenteVinculoDiretoModal(false);
+                              }}
+                              aria-label="Limpar filtro de descritor"
+                              className="text-slate-600 hover:text-slate-900 ml-0.5"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setDescritorModalSelecionado(null)}
-                            aria-label="Limpar filtro de descritor"
-                            className="text-slate-600 hover:text-slate-900 ml-0.5"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      )}
+                        )}
+
+                        {conteudoPPModalSelecionado && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-200/80 text-slate-800 rounded-md text-[11px] font-medium max-w-xs">
+                            <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 shrink-0" />
+                            <span className="truncate" title={conteudoPPModalSelecionado}>
+                              {conteudoPPAtivoTemVinculoDireto
+                                ? `Tópico: ${conteudoPPModalSelecionado}`
+                                : `Toda a AE: ${conteudoPPModalSelecionado}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setConteudoPPModalSelecionado(null)}
+                              aria-label="Limpar filtro de conteúdo avaliado"
+                              className="text-slate-600 hover:text-slate-900 ml-0.5 shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {aulasModalVisiveis.length > 0 ? (
-                      <ol className="space-y-2.5">
+                      <ol className="space-y-3">
                         {aulasModalVisiveis.map((aula, index) => {
                           const vinculos = aula.descritoresProvaPaulista || [];
                           const temDiretos = vinculos.some((v) => v.tipoVinculo === "direto");
+                          const vinculoAtivo = descritorModalSelecionado
+                            ? vinculos.find(
+                                (v) => chaveDescritor(v.descritor) === descritorModalSelecionado
+                              )
+                            : undefined;
+                          const conteudosPP = aula.conteudosAvaliadosVinculados || [];
+                          const temBlocoPP = vinculos.length > 0 || conteudosPP.length > 0;
 
                           return (
                             <li
                               key={`${aula.numero}-${index}`}
-                              className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-2"
+                              className="bg-white border border-slate-200 rounded-xl overflow-hidden"
                             >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-bold text-slate-800 text-[11px] bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
-                                  Aula {aula.numero}
-                                </span>
-                                {aula.titulo && (
-                                  <span className="font-semibold text-slate-900 text-sm">
-                                    {aula.titulo}
-                                  </span>
+                              {/* Cabeçalho + Dados do Escopo da Aula */}
+                              <div className="p-3.5 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-slate-800 text-[11px] bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                                      Aula {aula.numero}
+                                    </span>
+                                    {aula.titulo && (
+                                      <span className="font-semibold text-slate-900 text-sm">
+                                        {aula.titulo}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {vinculoAtivo && (
+                                      <span
+                                        className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                          vinculoAtivo.tipoVinculo === "direto"
+                                            ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                            : "bg-slate-50 text-slate-500 border-slate-200"
+                                        }`}
+                                      >
+                                        {vinculoAtivo.tipoVinculo === "direto"
+                                          ? "Vínculo direto"
+                                          : "Herdado da AE"}
+                                      </span>
+                                    )}
+                                    {aula.compartilhadaCom && aula.compartilhadaCom.length > 0 && (
+                                      <span className="text-[10.5px] text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
+                                        Também em {aula.compartilhadaCom.join(", ")}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {aula.conteudo && (
+                                  <p className="text-xs text-slate-700 leading-relaxed">
+                                    <span className="font-semibold text-slate-800">Conteúdo: </span>
+                                    {aula.conteudo}
+                                  </p>
                                 )}
-                                {aula.compartilhadaCom && aula.compartilhadaCom.length > 0 && (
-                                  <span className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
-                                    Também em {aula.compartilhadaCom.join(", ")}
-                                  </span>
+
+                                {aula.objetivos && (
+                                  <p className="text-xs text-slate-600 leading-relaxed">
+                                    <span className="font-semibold text-slate-700">Objetivos: </span>
+                                    {aula.objetivos}
+                                  </p>
+                                )}
+
+                                {aula.habilidades && aula.habilidades.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <span className="text-[11px] font-medium text-slate-500">
+                                      Habilidades:
+                                    </span>
+                                    {aula.habilidades.map((hab, idxHab) => (
+                                      <span
+                                        key={`${hab}-${idxHab}`}
+                                        className="px-1.5 py-0.5 bg-slate-50 text-slate-600 border border-slate-200 rounded text-[10px] font-mono"
+                                      >
+                                        {hab}
+                                      </span>
+                                    ))}
+                                  </div>
                                 )}
                               </div>
 
-                              {/* Descritores vinculados à aula */}
-                              {vinculos.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-[11px] font-medium text-slate-500">
-                                    {temDiretos ? "Descritores da aula:" : "Descritores da AE:"}
-                                  </span>
-                                  {vinculos.map((v, idxV) => {
-                                    const d = v.descritor;
-                                    const chave = chaveDescritor(d);
-                                    const destacado = descritorModalSelecionado === chave;
-                                    return (
-                                      <button
-                                        key={`${aula.numero}-${chave}-${idxV}`}
-                                        type="button"
-                                        onClick={() =>
-                                          setDescritorModalSelecionado((atual) =>
-                                            atual === chave ? null : chave
-                                          )
-                                        }
-                                        title={`${ROTULO_PRIORIDADE[d.prioridade]} (${v.tipoVinculo === "direto" ? "vínculo direto com esta aula" : "herdado da AE"}) — ${d.textoOriginal}`}
-                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors ${
-                                          destacado
-                                            ? "bg-slate-800 text-white border-slate-800"
-                                            : v.tipoVinculo === "direto"
-                                              ? "bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100"
-                                              : "bg-white text-slate-500 border-slate-200 hover:bg-slate-50"
-                                        }`}
-                                      >
-                                        <span
-                                          className={`w-1.5 h-1.5 rounded-full ${
-                                            destacado ? "bg-white" : COR_PONTO_PRIORIDADE[d.prioridade]
-                                          }`}
-                                        />
-                                        <span>P{d.prioridade}</span>
-                                        {d.codigo && <span className="font-mono font-semibold">{d.codigo}</span>}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
+                              {/* Faixa Integrada de Ligação com a Prova Paulista na Aula */}
+                              {temBlocoPP && (
+                                <div className="px-3.5 py-2.5 bg-slate-50/90 border-t border-slate-100 space-y-2">
+                                  {vinculos.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                                        {temDiretos ? "Descritores da aula:" : "Descritores da AE:"}
+                                      </span>
+                                      {vinculos.map((v, idxV) => {
+                                        const d = v.descritor;
+                                        const chave = chaveDescritor(d);
+                                        const destacado = descritorModalSelecionado === chave;
+                                        return (
+                                          <button
+                                            key={`${aula.numero}-${chave}-${idxV}`}
+                                            type="button"
+                                            onClick={() => alternarDescritorModal(chave)}
+                                            title={`${ROTULO_PRIORIDADE[d.prioridade]} (${v.tipoVinculo === "direto" ? "vínculo direto com esta aula" : "herdado da AE"}) — ${d.textoOriginal}`}
+                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                                              destacado
+                                                ? "bg-slate-800 text-white border-slate-800"
+                                                : v.tipoVinculo === "direto"
+                                                  ? "bg-white text-slate-800 border-slate-300 hover:bg-slate-100"
+                                                  : "bg-white/70 text-slate-500 border-slate-200 hover:bg-white"
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-1.5 h-1.5 rounded-full ${
+                                                destacado ? "bg-white" : COR_PONTO_PRIORIDADE[d.prioridade]
+                                              }`}
+                                            />
+                                            <span>P{d.prioridade}</span>
+                                            {d.codigo && (
+                                              <span className="font-mono font-semibold">{d.codigo}</span>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
 
-                              {aula.conteudosAvaliadosVinculados &&
-                                aula.conteudosAvaliadosVinculados.length > 0 && (
-                                  <div className="p-2 bg-slate-50 border border-slate-200/80 rounded-md text-[11px] text-slate-600 space-y-0.5">
-                                    <span className="font-semibold text-slate-700">
-                                      Foco avaliado na Prova Paulista nesta aula:
-                                    </span>{" "}
-                                    <span>{aula.conteudosAvaliadosVinculados.join("; ")}</span>
-                                  </div>
-                                )}
-
-                              {aula.conteudo && (
-                                <p className="text-xs text-slate-700 leading-relaxed">
-                                  <span className="font-semibold text-slate-800">Conteúdo: </span>
-                                  {aula.conteudo}
-                                </p>
-                              )}
-
-                              {aula.objetivos && (
-                                <p className="text-xs text-slate-600 leading-relaxed">
-                                  <span className="font-semibold text-slate-700">Objetivos: </span>
-                                  {aula.objetivos}
-                                </p>
-                              )}
-
-                              {aula.habilidades && aula.habilidades.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                  <span className="text-[11px] font-medium text-slate-500">Habilidades:</span>
-                                  {aula.habilidades.map((hab, idxHab) => (
-                                    <span
-                                      key={`${hab}-${idxHab}`}
-                                      className="px-1.5 py-0.2 bg-slate-50 text-slate-600 border border-slate-200 rounded text-[10px] font-mono"
-                                    >
-                                      {hab}
-                                    </span>
-                                  ))}
+                                  {conteudosPP.length > 0 && (
+                                    <div className="space-y-1">
+                                      <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+                                        Foco avaliado na Prova Paulista nesta aula:
+                                      </span>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {conteudosPP.map((topico, idxTop) => {
+                                          const ativoTop = conteudoPPModalSelecionado === topico;
+                                          return (
+                                            <button
+                                              key={`${aula.numero}-top-${idxTop}`}
+                                              type="button"
+                                              onClick={() => alternarConteudoPPModal(topico)}
+                                              className={`text-left text-[11px] px-2 py-1 rounded border transition-colors leading-snug ${
+                                                ativoTop
+                                                  ? "bg-slate-800 text-white border-slate-800"
+                                                  : "bg-white text-slate-700 border-slate-200 hover:border-slate-400"
+                                              }`}
+                                            >
+                                              {topico}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </li>
@@ -1494,7 +2134,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                       </ol>
                     ) : (
                       <p className="text-xs text-slate-500 bg-white border border-slate-200 rounded-lg p-4">
-                        Nenhuma aula corresponde ao descritor selecionado.
+                        Nenhuma aula corresponde ao filtro selecionado.
                       </p>
                     )}
                   </section>
@@ -1535,7 +2175,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                         </section>
                       )}
 
-                      {grupoDetalhes.descritoresSaresp.length > 0 && (
+                      {grupoDetalhes.descritoresSaresp.length > 0 && !grupoDetalhes.provaPaulista && (
                         <section className="space-y-1.5">
                           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700">
                             Descritores (planilha legada)
@@ -1558,7 +2198,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
               </div>
             </div>
 
-            {/* Rodapé com ação direta de incluir/remover no Guia + Fechar */}
+            {/* Rodapé com ação direta de incluir/remover no Guia + Navegação entre AEs + Fechar */}
             <footer className="px-5 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
@@ -1582,9 +2222,491 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                 )}
               </button>
 
+              <div className="flex items-center gap-2">
+                {gruposAE.length > 1 && indiceGrupoDetalhes >= 0 && (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => navegarGrupoModal(-1)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-semibold transition-colors"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Anterior</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navegarGrupoModal(1)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-semibold transition-colors"
+                    >
+                      <span className="hidden sm:inline">Próxima</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={fecharModalGrupo}
+                  className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-md"
+                >
+                  Fechar
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      )}
+
+      {/* Modal Consolidado do Bimestre: Cruzamento Panorâmico Escopo × Prova Paulista */}
+      {modalMatrizAberto && resumoProvaPaulista && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setModalMatrizAberto(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="matriz-bimestre-modal-title"
+            className="bg-white rounded-xl w-full max-w-[min(95vw,78rem)] shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
+          >
+            {/* Cabeçalho */}
+            <header className="px-5 py-4 bg-white border-b border-slate-200 space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                    <span className="font-semibold text-slate-700">{abaUtilizada}</span>
+                    <ArrowLeftRight className="w-3 h-3 text-slate-400" />
+                    <span className="font-semibold text-slate-700">
+                      {resumoProvaPaulista.abaUtilizada}
+                    </span>
+                    {resumoProvaPaulista.pareamentoPorPrefixoTruncado && (
+                      <span
+                        className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px]"
+                        title="Nome da aba truncado no limite de 31 caracteres da planilha"
+                      >
+                        pareamento automático
+                      </span>
+                    )}
+                  </div>
+                  <h2
+                    id="matriz-bimestre-modal-title"
+                    className="text-base font-bold leading-snug text-slate-900"
+                  >
+                    Matriz Integrada: Escopo × Prova Paulista —{" "}
+                    {data.componenteCurricular || "Componente Curricular"}
+                    {anoEscolarAtivo ? ` · ${anoEscolarAtivo}` : ""}
+                    {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
+                  </h2>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopiarResumoMatrizCompleta}
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-semibold transition-colors"
+                  >
+                    {copiadoMatrizCompleta ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-slate-800" />
+                        <span>Resumo copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Copiar resumo do bimestre</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalMatrizAberto(false)}
+                    aria-label="Fechar matriz completa"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 4 Indicadores Consolidados do Bimestre */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Aprendizagens Essenciais
+                  </p>
+                  <p className="text-xs font-bold text-slate-900">
+                    {gruposAE.length} {gruposAE.length === 1 ? "AE no Escopo" : "AEs no Escopo"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {selecionadasAE.size} incluídas no Guia Bimestral
+                  </p>
+                </div>
+
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Aulas Previstas
+                  </p>
+                  <p className="text-xs font-bold text-slate-900">
+                    {totalAulasBimestre} {totalAulasBimestre === 1 ? "aula" : "aulas"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {aulasSemAE.length > 0
+                      ? `${aulasSemAE.length} ${aulasSemAE.length === 1 ? "aula de revisão/sem AE" : "aulas de revisão/sem AE"}`
+                      : "Todas vinculadas a uma AE"}
+                  </p>
+                </div>
+
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Prova Paulista
+                  </p>
+                  <p className="text-xs font-bold text-slate-900">
+                    {resumoProvaPaulista.totalQuestoesProva > 0
+                      ? `${resumoProvaPaulista.totalQuestoesProva} ${resumoProvaPaulista.totalQuestoesProva === 1 ? "questão" : "questões"}`
+                      : "Matriz vinculada por aula"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {gruposComPP.length} de {gruposAE.length}{" "}
+                    {gruposComPP.length === 1 ? "AE avaliada" : "AEs avaliadas"}
+                    {resumoProvaPaulista.totalQuestoesProva > 0 &&
+                      resumoProvaPaulista.somaQuestoesCalculada > 0 &&
+                      resumoProvaPaulista.somaQuestoesCalculada !==
+                        resumoProvaPaulista.totalQuestoesProva &&
+                      ` (soma: ${resumoProvaPaulista.somaQuestoesCalculada})`}
+                  </p>
+                </div>
+
+                <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    {temDescritoresPP ? "Descritores SAEB" : "Conteúdos Avaliados"}
+                  </p>
+                  {temDescritoresPP ? (
+                    <>
+                      <p className="text-xs font-bold text-slate-900">
+                        {totaisPrioridadesBimestre.totalDescritores} descritores no bimestre
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                          P1: {totaisPrioridadesBimestre.p1}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                          P2: {totaisPrioridadesBimestre.p2}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                          P3: {totaisPrioridadesBimestre.p3}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs font-bold text-slate-900">
+                        {totaisPrioridadesBimestre.conteudos} tópicos avaliados
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Disciplina sem descritores P1–P3
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            {/* Corpo do Modal Consolidado */}
+            <div className="flex-1 overflow-y-auto bg-slate-50/60 p-5 space-y-5">
+              {/* Barra Proporcional de Distribuição das Questões por AE (quando a aba informa total de questões) */}
+              {gruposComPP.length > 0 && resumoProvaPaulista.totalQuestoesProva > 0 && (
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                      Distribuição de Peso na Prova Paulista ({resumoProvaPaulista.totalQuestoesProva} questões)
+                    </h3>
+                    <span className="text-[11px] text-slate-500">
+                      Clique em uma faixa ou card abaixo para abrir o detalhamento completo
+                    </span>
+                  </div>
+
+                  <div className="flex w-full h-7 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                    {gruposComPP.map((g, idx) => {
+                      const pp = g.provaPaulista!;
+                      const cor = CORES_SEGMENTO_BARRA[idx % CORES_SEGMENTO_BARRA.length];
+                      return (
+                        <button
+                          key={`barra-${g.id}`}
+                          type="button"
+                          onClick={() => abrirModalGrupo(g, undefined, { vindoDaMatriz: true })}
+                          title={`${g.aprendizagemEssencial} — ${pp.questoes}/${pp.totalQuestoesProva} questões (${pp.percentualProva}%)`}
+                          style={{ width: `${Math.max(4, pp.percentualProva)}%` }}
+                          className={`${cor} hover:opacity-90 text-white text-[10.5px] font-bold flex items-center justify-center px-1.5 truncate border-r border-white/25 last:border-r-0 transition-opacity`}
+                        >
+                          {pp.percentualProva >= 10
+                            ? `${g.codigoAE || g.id} (${pp.percentualProva}%)`
+                            : g.codigoAE || g.id}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Lista Comparativa Escopo × Prova Paulista por AE */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Cruzamento por Aprendizagem Essencial ({gruposAE.length})
+                </h3>
+
+                <div className="space-y-2.5">
+                  {gruposAE.map((g) => {
+                    const isChecked = selecionadasAE.has(g.id);
+                    const pp = g.provaPaulista;
+                    const todosDesc = pp
+                      ? [...pp.prioridade1, ...pp.prioridade2, ...pp.prioridade3]
+                      : [];
+
+                    return (
+                      <div
+                        key={`matriz-row-${g.id}`}
+                        className={`bg-white rounded-xl border p-4 transition-colors ${
+                          isChecked ? "border-slate-400" : "border-slate-200 hover:border-slate-300"
+                        }`}
+                      >
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                          {/* Lado Esquerdo: Identificação + Escopo */}
+                          <div className="lg:col-span-6 flex items-start gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAE(g)}
+                              aria-label={isChecked ? "Desmarcar aprendizagem" : "Marcar aprendizagem"}
+                              aria-pressed={isChecked}
+                              className="mt-0.5 text-slate-800 shrink-0"
+                            >
+                              {isChecked ? (
+                                <CheckSquare className="w-4 h-4 text-indigo-600" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-300 hover:text-slate-500" />
+                              )}
+                            </button>
+
+                            <div className="min-w-0 space-y-1.5 flex-1">
+                              <button
+                                type="button"
+                                onClick={() => abrirModalGrupo(g, undefined, { vindoDaMatriz: true })}
+                                className="text-left text-xs sm:text-[13px] font-semibold text-slate-900 hover:text-indigo-700 leading-snug"
+                              >
+                                {g.aprendizagemEssencial}
+                              </button>
+
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                                <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded">
+                                  {g.aulasCount} {g.aulasCount === 1 ? "aula" : "aulas"} ({formatarFaixaAulas(g.aulas)})
+                                </span>
+                                {g.habilidades.length > 0 && (
+                                  <span className="px-2 py-0.5 bg-slate-50 border border-slate-200 text-slate-600 rounded">
+                                    {g.habilidades.length}{" "}
+                                    {g.habilidades.length === 1 ? "habilidade" : "habilidades"}
+                                  </span>
+                                )}
+                              </div>
+
+                              {g.conteudos.length > 0 && (
+                                <p className="text-[11px] text-slate-500 line-clamp-1">
+                                  <span className="font-medium text-slate-600">Escopo: </span>
+                                  {g.conteudos.slice(0, 3).join("; ")}
+                                  {g.conteudos.length > 3 ? "..." : ""}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Lado Direito: Matriz Prova Paulista + Ação Detalhar */}
+                          <div className="lg:col-span-6 lg:border-l lg:border-slate-100 lg:pl-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-2">
+                              {pp ? (
+                                <>
+                                  {pp.totalQuestoesProva > 0 ? (
+                                    <div className="space-y-1">
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-bold text-slate-800">
+                                          {pp.questoes} de {pp.totalQuestoesProva}{" "}
+                                          {pp.questoes === 1 ? "questão" : "questões"}
+                                        </span>
+                                        <span className="font-bold text-indigo-700">
+                                          {pp.percentualProva}% da prova
+                                        </span>
+                                      </div>
+                                      <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                        <div
+                                          className="h-full bg-slate-700 rounded-full"
+                                          style={{
+                                            width: `${Math.min(100, Math.max(4, pp.percentualProva))}%`,
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <p className="text-xs font-bold text-slate-800">
+                                      Matriz avaliativa vinculada ({pp.conteudosAvaliados.length}{" "}
+                                      {pp.conteudosAvaliados.length === 1 ? "tópico" : "tópicos"})
+                                    </p>
+                                  )}
+
+                                  {todosDesc.length > 0 ? (
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {todosDesc.map((d, idxD) => (
+                                        <button
+                                          key={`mat-desc-${g.id}-${idxD}`}
+                                          type="button"
+                                          onClick={() =>
+                                            abrirModalGrupo(g, d, { vindoDaMatriz: true })
+                                          }
+                                          title={`${ROTULO_PRIORIDADE[d.prioridade]} — ${d.textoOriginal}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 hover:border-slate-400 text-[10px] font-medium text-slate-700 transition-colors"
+                                        >
+                                          <span
+                                            className={`w-1.5 h-1.5 rounded-full ${COR_PONTO_PRIORIDADE[d.prioridade]}`}
+                                          />
+                                          <span>P{d.prioridade}</span>
+                                          {d.codigo && (
+                                            <span className="font-mono font-semibold text-slate-900">
+                                              {d.codigo}
+                                            </span>
+                                          )}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <p className="text-[11px] text-slate-600 line-clamp-2">
+                                      <span className="font-semibold text-slate-700">
+                                        {pp.conteudosAvaliados.length}{" "}
+                                        {pp.conteudosAvaliados.length === 1
+                                          ? "conteúdo avaliado:"
+                                          : "conteúdos avaliados:"}
+                                      </span>{" "}
+                                      {pp.conteudosAvaliados.slice(0, 2).join("; ")}
+                                      {pp.conteudosAvaliados.length > 2 ? "..." : ""}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                <p className="text-xs text-slate-400 italic">
+                                  Sem questões vinculadas na Prova Paulista neste bimestre
+                                </p>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => abrirModalGrupo(g, undefined, { vindoDaMatriz: true })}
+                              className="inline-flex items-center gap-1 self-start shrink-0 px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-[11px] font-semibold transition-colors"
+                            >
+                              <span>Detalhar AE</span>
+                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Eventuais itens da Prova Paulista sem correspondência no Escopo */}
+              {itensNaoVinculadosPP.length > 0 && (
+                <div className="bg-white border border-amber-200 rounded-xl p-4 space-y-2.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-amber-800">
+                    Itens da Prova Paulista sem correspondência direta no Escopo ({itensNaoVinculadosPP.length})
+                  </h3>
+                  <ul className="space-y-2">
+                    {itensNaoVinculadosPP.map((item, idx) => {
+                      const descOrfaos = [
+                        ...item.prioridade1,
+                        ...item.prioridade2,
+                        ...item.prioridade3,
+                      ];
+                      return (
+                        <li
+                          key={`mat-orfao-${item.codigoAE}-${idx}`}
+                          className="p-3 bg-amber-50/50 border border-amber-200/70 rounded-lg text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <strong className="text-slate-900">
+                              {item.tituloAEOriginal || item.codigoAE}
+                            </strong>
+                            <span className="font-semibold text-slate-700 shrink-0">
+                              {item.questoes}/{item.totalQuestoesProva} questões ({item.percentualProva}%)
+                            </span>
+                          </div>
+                          {descOrfaos.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {descOrfaos.map((d, idxD) => (
+                                <span
+                                  key={idxD}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-700"
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${COR_PONTO_PRIORIDADE[d.prioridade]}`}
+                                  />
+                                  P{d.prioridade} {d.codigo || d.descricao}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {item.conteudosAvaliados.length > 0 && (
+                            <p className="text-[11px] text-slate-600">
+                              <strong className="text-slate-700">Conteúdos avaliados:</strong>{" "}
+                              {item.conteudosAvaliados.join("; ")}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {/* Aulas de revisão / sem AE no bimestre */}
+              {aulasSemAE.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                    Aulas de revisão / sem AE vinculada ({aulasSemAE.length})
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {aulasSemAE.map((aula) => (
+                      <span
+                        key={`mat-rev-${aula.id}`}
+                        className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-md text-[11px] text-slate-700"
+                      >
+                        <strong className="text-slate-900">Aula {aula.aula}</strong>
+                        {aula.tituloAula ? ` — ${aula.tituloAula}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Rodapé do Modal Consolidado */}
+            <footer className="px-5 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 rounded-md text-xs font-semibold transition-colors"
+                >
+                  Marcar todas no Guia
+                </button>
+                <span className="text-xs text-slate-500">
+                  {selecionadasAE.size} de {gruposAE.length} selecionadas
+                </span>
+              </div>
+
               <button
                 type="button"
-                onClick={() => setGrupoDetalhes(null)}
+                onClick={() => setModalMatrizAberto(false)}
                 className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-md"
               >
                 Fechar

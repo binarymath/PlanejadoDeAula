@@ -17,6 +17,8 @@ export interface AulaCurriculoItem {
   habilidades: string;
   aprendizagemEssencial: string;
   descritorSaresp: string;
+  prioridadeDescritor?: string;
+  codigoDescritor?: string;
 }
 
 export interface DescritorVinculadoAula {
@@ -34,6 +36,8 @@ export interface AulaDoGrupoAE {
   compartilhadaCom?: string[];
   descritoresProvaPaulista?: DescritorVinculadoAula[];
   conteudosAvaliadosVinculados?: string[];
+  descritoresDiretosColuna?: DescritorProvaPaulista[];
+  conteudosDiretosColuna?: string[];
 }
 
 export interface DescritorProvaPaulista {
@@ -58,7 +62,11 @@ export interface DadosProvaPaulistaAE {
 
 export interface ResumoProvaPaulista {
   abaUtilizada: string;
+  /** "aba_prova_paulista" quando lido de aba dedicada "Prova Paulista-(Disciplina)"; "colunas_escopo" quando sintetizado de colunas de descritores da própria aba. */
+  origem?: "aba_prova_paulista" | "colunas_escopo";
   totalQuestoesProva: number;
+  somaQuestoesCalculada: number;
+  pareamentoPorPrefixoTruncado?: boolean;
   anosDisponiveis: string[];
   bimestresDisponiveis: string[];
   totalAEsVinculadas: number;
@@ -86,6 +94,8 @@ export interface OpcoesLeituraCurriculo {
   somenteAbaEscopo?: boolean;
   /** Quando true, ignora o cache local e baixa a versão mais recente da planilha. */
   forcarAtualizacao?: boolean;
+  /** URLs adicionais de planilhas configuradas para buscar a aba "Prova Paulista-(Disciplina)" caso a planilha ativa não a contenha. */
+  urlsAlternativasProvaPaulista?: string[];
 }
 
 export interface ResultadoLeituraCurriculo {
@@ -94,7 +104,9 @@ export interface ResultadoLeituraCurriculo {
   abaUtilizada: string;
   anosDisponiveis: string[];
   bimestresDisponiveis: string[];
-  /** True apenas quando a planilha contém uma aba dedicada de Prova Paulista para esta disciplina. */
+  /** True quando a planilha contém uma aba dedicada de Prova Paulista para esta disciplina (mesmo sem matriz para o ano/bimestre atual). */
+  possuiAbaProvaPaulista: boolean;
+  /** True apenas quando há matriz da Prova Paulista efetivamente vinculável para o ano e bimestre selecionados. */
   possuiProvaPaulista: boolean;
   provaPaulista?: ResumoProvaPaulista;
 }
@@ -118,6 +130,8 @@ interface MapaColunasCurriculo {
   habilidades: number;
   aprendizagemEssencial: number;
   descritorSaresp: number;
+  prioridadeDescritor: number;
+  codigoDescritor: number;
 }
 
 const REGEX_ABA_ESCOPO =
@@ -142,9 +156,12 @@ function ehAbaProvaPaulista(nomeAba: string): boolean {
 const ALIASES_DISCIPLINA: Record<string, string> = {
   portugues: "linguaportuguesa",
   linguaportuguesa: "linguaportuguesa",
+  linguaportugues: "linguaportuguesa",
+  linguaportuguesaeliteratura: "linguaportuguesa",
   lp: "linguaportuguesa",
   ingles: "linguainglesa",
   linguainglesa: "linguainglesa",
+  linguaingles: "linguainglesa",
   li: "linguainglesa",
   arte: "arte",
   artes: "arte",
@@ -156,6 +173,7 @@ const ALIASES_DISCIPLINA: Record<string, string> = {
   mat: "matematica",
   ciencia: "ciencias",
   ciencias: "ciencias",
+  cienciasdanatureza: "ciencias",
   geografia: "geografia",
   geo: "geografia",
   historia: "historia",
@@ -166,6 +184,7 @@ const ALIASES_DISCIPLINA: Record<string, string> = {
 
 function limparSufixoCodigoDisciplina(nome: string): string {
   return nome
+    .replace(/\s*\(\s*(?:oficial|vinculada|sistema|planilha)\s*\)\s*$/i, "")
     .replace(/\s*[-–]\s*\d+\s*$/, "")
     .replace(/\s*\(\s*\d+\s*\)\s*$/, "")
     .trim();
@@ -349,6 +368,8 @@ function mapearColunasCurriculo(rows: any[][]): MapaColunasCurriculo {
     habilidades: 5,
     aprendizagemEssencial: 6,
     descritorSaresp: 7,
+    prioridadeDescritor: -1,
+    codigoDescritor: -1,
   };
 
   const headerIdx = rows.findIndex(
@@ -369,9 +390,11 @@ function mapearColunasCurriculo(rows: any[][]): MapaColunasCurriculo {
     habilidades: -1,
     aprendizagemEssencial: -1,
     descritorSaresp: -1,
+    prioridadeDescritor: -1,
+    codigoDescritor: -1,
   };
 
-  // Primeira passagem: colunas inequívocas (inclui "Número da Aula")
+  // Primeira passagem: colunas inequívocas (inclui "Número da Aula", "Prioridade do Descritor" e "Código do Descritor")
   headerNorm.forEach((h, idx) => {
     if (!h) return;
     if (mapa.ano === -1 && (h === "ano" || h.includes("ano escolar") || h === "serie")) {
@@ -395,6 +418,10 @@ function mapearColunasCurriculo(rows: any[][]): MapaColunasCurriculo {
       mapa.habilidades = idx;
     } else if (mapa.aprendizagemEssencial === -1 && h.includes("aprendizagem")) {
       mapa.aprendizagemEssencial = idx;
+    } else if (mapa.prioridadeDescritor === -1 && h.includes("prioridade")) {
+      mapa.prioridadeDescritor = idx;
+    } else if (mapa.codigoDescritor === -1 && h.includes("codigo") && h.includes("descritor")) {
+      mapa.codigoDescritor = idx;
     } else if (mapa.descritorSaresp === -1 && (h.includes("descritor") || h.includes("saresp"))) {
       mapa.descritorSaresp = idx;
     }
@@ -472,16 +499,33 @@ function extrairListaConteudos(conteudoTexto: string): string[] {
   return lista;
 }
 
+function detectarSegmentoEscolar(texto: string): "em" | "ef" | null {
+  const norm = normalizarCabecalho(texto);
+  if (/\b(?:serie|em|ensino medio)\b/.test(norm)) return "em";
+  if (/\b(?:ano|ef|fundamental)\b/.test(norm)) return "ef";
+  return null;
+}
+
 function correspondeAnoEscolar(anoLinha: string, anoSelecionado: string): boolean {
   if (!anoLinha || !anoSelecionado) return true;
   const numeroLinha = anoLinha.match(/[1-9]/)?.[0];
   const numeroSelecionado = anoSelecionado.match(/[1-9]/)?.[0];
-  return !numeroLinha || !numeroSelecionado || numeroLinha === numeroSelecionado;
+  if (numeroLinha && numeroSelecionado && numeroLinha !== numeroSelecionado) {
+    return false;
+  }
+  const segLinha = detectarSegmentoEscolar(anoLinha);
+  const segSelecionado = detectarSegmentoEscolar(anoSelecionado);
+  if (segLinha && segSelecionado && segLinha !== segSelecionado) {
+    return false;
+  }
+  return true;
 }
 
 function normalizarRotuloAnoDisponivel(anoRaw: string): string {
   const num = anoRaw.match(/[1-9]/)?.[0];
-  if (num) return `${num}º Ano`;
+  if (num) {
+    return detectarSegmentoEscolar(anoRaw) === "em" ? `${num}ª Série` : `${num}º Ano`;
+  }
   return anoRaw.trim();
 }
 
@@ -609,7 +653,7 @@ function extrairDisciplinaDaAbaProvaPaulista(nomeAba: string): string | null {
 function encontrarAbaProvaPaulistaDisciplina(
   nomesAbas: string[],
   disciplina: string
-): string | undefined {
+): { nomeAba: string; pareamentoPorPrefixoTruncado: boolean } | undefined {
   const entradasPP = nomesAbas
     .map((nomeAba) => {
       const sufixo = extrairDisciplinaDaAbaProvaPaulista(nomeAba);
@@ -627,25 +671,35 @@ function encontrarAbaProvaPaulistaDisciplina(
 
   if (!discNorm || entradasPP.length === 0) return undefined;
 
-  const encontrada =
+  const exata =
     entradasPP.find((e) => e.sufixoNorm === discNorm) ||
-    entradasPP.find((e) => e.sufixoCanonico === discCanonica) ||
-    // Suporte a nomes de aba truncados no limite de 31 caracteres (ex.: "Prova Paulista-Língua Portugues")
-    entradasPP.find(
-      (e) =>
-        e.sufixoNorm.length >= 6 &&
-        (discNorm.startsWith(e.sufixoNorm) || discCanonica.startsWith(e.sufixoNorm))
-    ) ||
-    entradasPP.find(
-      (e) =>
-        !ALIASES_DISCIPLINA[e.sufixoNorm] &&
-        (e.sufixoNorm.includes(discNorm) ||
-          discNorm.includes(e.sufixoNorm) ||
-          e.sufixoCanonico.includes(discCanonica) ||
-          discCanonica.includes(e.sufixoCanonico))
-    );
+    entradasPP.find((e) => e.sufixoCanonico === discCanonica);
+  if (exata) {
+    return { nomeAba: exata.nomeAba, pareamentoPorPrefixoTruncado: false };
+  }
 
-  return encontrada?.nomeAba;
+  // Suporte a nomes de aba truncados no limite de 31 caracteres do XLSX (ex.: "Prova Paulista-Língua Portugues")
+  const truncada = entradasPP.find(
+    (e) =>
+      e.sufixoNorm.length >= 6 &&
+      (discNorm.startsWith(e.sufixoNorm) || discCanonica.startsWith(e.sufixoNorm))
+  );
+  if (truncada) {
+    return { nomeAba: truncada.nomeAba, pareamentoPorPrefixoTruncado: true };
+  }
+
+  const aproximada = entradasPP.find(
+    (e) =>
+      !ALIASES_DISCIPLINA[e.sufixoNorm] &&
+      (e.sufixoNorm.includes(discNorm) ||
+        discNorm.includes(e.sufixoNorm) ||
+        e.sufixoCanonico.includes(discCanonica) ||
+        discCanonica.includes(e.sufixoCanonico))
+  );
+
+  return aproximada
+    ? { nomeAba: aproximada.nomeAba, pareamentoPorPrefixoTruncado: false }
+    : undefined;
 }
 
 function mapearColunasProvaPaulista(rows: any[][]): MapaColunasProvaPaulista {
@@ -724,9 +778,11 @@ export function parsearDescritoresPrioridade(
 ): DescritorProvaPaulista[] {
   if (!textoBruto) return [];
 
-  // Divide por quebra de linha ou por ";" somente quando inicia outro código oficial (D24, H05, EF06CI01, etc.)
+  // Divide por quebra de linha, por ";" ou por início explícito de novo descritor (ex.: "9EF - D24:") na mesma linha
   const segmentos = textoBruto
-    .split(/\r?\n+|;\s*(?=(?:\d+\s*(?:EF|EM)\s*[-–—]\s*)?(?:\(\s*)?(?:D\d+[A-Z]?|H\d+[A-Z]?|MP\d+|LP\d+|EF\d{2}[A-Z]{2}\d{2}|EM\d{2}[A-Z]{2,3}\d{2}))/i)
+    .split(
+      /\r?\n+|(?:;\s*|(?<=\.)\s+)(?=(?:\d+\s*(?:EF|EM)\s*[-–—]\s*)?(?:\(\s*)?(?:D\d+[A-Z]?|H\d+[A-Z]?|MP\d+|LP\d+|EF\d{2}[A-Z]{2}\d{2}|EM\d{2}[A-Z]{2,3}\d{2})\s*[:\-–—)])/i
+    )
     .map((l) => l.replace(/^[•●▪▸\*]+\s*/, "").trim())
     .filter((l) => l && l !== "-" && l !== "—" && l !== "–");
 
@@ -768,7 +824,7 @@ function parsearConteudosAvaliados(textoBruto: string): string[] {
   const lista: string[] = [];
 
   textoBruto
-    .split(/\r?\n+/)
+    .split(/\r?\n+|\s+(?=[•●▪▸]\s*)/)
     .map((l) => l.replace(/^[•●▪▸\-\*]+\s*/, "").trim())
     .filter((l) => l && l !== "-" && l !== "—" && l !== "–")
     .forEach((item) => {
@@ -841,14 +897,31 @@ function mesclarConteudosLista(atuais: string[], novos: string[]): string[] {
   return resultado;
 }
 
+function calcularModaPositiva(valores: number[]): number | null {
+  if (valores.length === 0) return null;
+  const freq = new Map<number, number>();
+  let melhor = valores[0];
+  let maiorFreq = 0;
+  valores.forEach((v) => {
+    const f = (freq.get(v) || 0) + 1;
+    freq.set(v, f);
+    if (f > maiorFreq) {
+      maiorFreq = f;
+      melhor = v;
+    }
+  });
+  return melhor;
+}
+
 function lerResumoProvaPaulista(
   planilha: PlanilhaParseada,
   componenteCurricular: string,
   anoNorm: string,
   bimNumero: string
 ): ResumoProvaPaulista | undefined {
-  const abaPP = encontrarAbaProvaPaulistaDisciplina(planilha.sheetNames, componenteCurricular);
-  if (!abaPP) return undefined;
+  const buscaPP = encontrarAbaProvaPaulistaDisciplina(planilha.sheetNames, componenteCurricular);
+  if (!buscaPP) return undefined;
+  const abaPP = buscaPP.nomeAba;
 
   const rows = planilha.sheets[abaPP];
   if (!rows || rows.length === 0) return undefined;
@@ -988,8 +1061,8 @@ function lerResumoProvaPaulista(
     Array.from(acumuladasPorCodigo.values()).reduce((acc, item) => acc + item.questoes, 0) +
     Array.from(acumuladasPorTitulo.values()).reduce((acc, item) => acc + item.questoes, 0);
 
-  const totalQuestoesProva =
-    totaisValidos.length > 0 ? totaisValidos[0] : somaQuestoes;
+  const modaTotalInformado = calcularModaPositiva(totaisValidos);
+  const totalQuestoesProva = modaTotalInformado ?? somaQuestoes;
 
   const itensPorCodigoAE: Record<string, DadosProvaPaulistaAE> = {};
   const itensPorTituloAE: Record<string, DadosProvaPaulistaAE> = {};
@@ -1038,11 +1111,178 @@ function lerResumoProvaPaulista(
 
   return {
     abaUtilizada: abaPP,
+    origem: "aba_prova_paulista",
     totalQuestoesProva,
+    somaQuestoesCalculada: somaQuestoes,
+    pareamentoPorPrefixoTruncado: buscaPP.pareamentoPorPrefixoTruncado || undefined,
     anosDisponiveis,
     bimestresDisponiveis,
     totalAEsVinculadas:
       Object.keys(itensPorCodigoAE).length + Object.keys(itensPorTituloAE).length,
+    temDescritores,
+    itensPorCodigoAE,
+    itensPorTituloAE: Object.keys(itensPorTituloAE).length > 0 ? itensPorTituloAE : undefined,
+  };
+}
+
+function extrairPrioridadeNivel(texto: string): 1 | 2 | 3 {
+  const m = texto.match(/[123]/);
+  if (m?.[0] === "2") return 2;
+  if (m?.[0] === "3") return 3;
+  return 1;
+}
+
+function extrairDescritoresEConteudosDaLinhaAula(item: AulaCurriculoItem): {
+  descritores: DescritorProvaPaulista[];
+  conteudos: string[];
+} {
+  const conteudosBrutos = (item.descritorSaresp || "")
+    .split(/\r?\n+|\s+\/\s+|;\s*/)
+    .map((s) => s.replace(/^[•●▪▸\-\*]+\s*/, "").trim())
+    .filter((s) => s && s !== "-" && s !== "—" && s !== "–");
+
+  const conteudosUnicos: string[] = [];
+  const vistosCont = new Set<string>();
+  conteudosBrutos.forEach((c) => {
+    const k = c.toLowerCase();
+    if (!vistosCont.has(k)) {
+      vistosCont.add(k);
+      conteudosUnicos.push(c);
+    }
+  });
+
+  const codigosBrutos = (item.codigoDescritor || "")
+    .split(/\s*\/\s*|\r?\n+|;\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "-" && s !== "—" && s !== "–");
+
+  const prioridadesBrutas = (item.prioridadeDescritor || "")
+    .split(/\s*\/\s*|\r?\n+|;\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== "-" && s !== "—" && s !== "–");
+
+  const descritores: DescritorProvaPaulista[] = [];
+  if (codigosBrutos.length > 0) {
+    const vistosDesc = new Set<string>();
+    codigosBrutos.forEach((codRaw, idx) => {
+      const prioStr =
+        prioridadesBrutas[idx] ||
+        prioridadesBrutas[prioridadesBrutas.length - 1] ||
+        "Prioridade 1";
+      const prioridade = extrairPrioridadeNivel(prioStr);
+      const match = codRaw.match(REGEX_CODIGO_DESCRITOR_INICIO);
+      const nivel = match?.[1] ? match[1].replace(/\s+/g, "").toUpperCase() : undefined;
+      const codigo = match?.[2] ? match[2].toUpperCase() : codRaw.toUpperCase();
+      const descricaoEmparelhada =
+        conteudosUnicos.length === codigosBrutos.length
+          ? conteudosUnicos[idx]
+          : conteudosUnicos[0] || codRaw;
+      const chave = `${prioridade}|${codigo}`;
+      if (!vistosDesc.has(chave)) {
+        vistosDesc.add(chave);
+        descritores.push({
+          prioridade,
+          nivel,
+          codigo,
+          descricao: descricaoEmparelhada,
+          textoOriginal: `${nivel ? `${nivel} - ` : ""}${codigo}: ${descricaoEmparelhada}`,
+        });
+      }
+    });
+  }
+
+  return { descritores, conteudos: conteudosUnicos };
+}
+
+/**
+ * Sintetiza um ResumoProvaPaulista a partir das colunas de descritores/prioridades
+ * presentes diretamente na aba de currículo (ex.: "Descritor SARESP", "Prioridade do Descritor",
+ * "Código do Descritor"), quando não houver aba dedicada "Prova Paulista-(Disciplina)".
+ */
+function sintetizarResumoProvaPaulistaDasAulas(
+  aulas: AulaCurriculoItem[],
+  abaUtilizada: string,
+  anosDisponiveis: string[],
+  bimestresDisponiveis: string[]
+): ResumoProvaPaulista | undefined {
+  const temDados = aulas.some(
+    (a) =>
+      Boolean(a.descritorSaresp && a.descritorSaresp !== "-") ||
+      Boolean(a.codigoDescritor && a.codigoDescritor !== "-")
+  );
+  if (!temDados) return undefined;
+
+  const itensPorCodigoAE: Record<string, DadosProvaPaulistaAE> = {};
+  const itensPorTituloAE: Record<string, DadosProvaPaulistaAE> = {};
+  let temDescritores = false;
+
+  const adicionarDescritorSemDuplicarCodigo = (
+    lista: DescritorProvaPaulista[],
+    novo: DescritorProvaPaulista
+  ) => {
+    const chaveNovo = novo.codigo
+      ? `cod:${novo.prioridade}|${novo.codigo.toUpperCase()}`
+      : `txt:${novo.textoOriginal.toLowerCase()}`;
+    const existe = lista.some((d) => {
+      const chaveExist = d.codigo
+        ? `cod:${d.prioridade}|${d.codigo.toUpperCase()}`
+        : `txt:${d.textoOriginal.toLowerCase()}`;
+      return chaveExist === chaveNovo;
+    });
+    if (!existe) {
+      lista.push(novo);
+    }
+  };
+
+  aulas.forEach((aula) => {
+    const { descritores, conteudos } = extrairDescritoresEConteudosDaLinhaAula(aula);
+    if (descritores.length === 0 && conteudos.length === 0) return;
+
+    const segmentos = desmembrarAprendizagensEssenciais(aula.aprendizagemEssencial);
+    if (segmentos.length === 0) return;
+
+    segmentos.forEach((seg) => {
+      const destino = seg.codigo ? itensPorCodigoAE : itensPorTituloAE;
+      const chave = seg.codigo || seg.chave;
+      if (!chave) return;
+
+      if (!destino[chave]) {
+        destino[chave] = {
+          codigoAE: seg.codigo || seg.texto,
+          tituloAEOriginal: seg.texto,
+          questoes: 0,
+          totalQuestoesProva: 0,
+          percentualProva: 0,
+          prioridade1: [],
+          prioridade2: [],
+          prioridade3: [],
+          conteudosAvaliados: [],
+        };
+      }
+
+      const entrada = destino[chave];
+      descritores.forEach((d) => {
+        temDescritores = true;
+        if (d.prioridade === 1) adicionarDescritorSemDuplicarCodigo(entrada.prioridade1, d);
+        else if (d.prioridade === 2) adicionarDescritorSemDuplicarCodigo(entrada.prioridade2, d);
+        else adicionarDescritorSemDuplicarCodigo(entrada.prioridade3, d);
+      });
+      entrada.conteudosAvaliados = mesclarConteudosLista(entrada.conteudosAvaliados, conteudos);
+    });
+  });
+
+  const totalAEsVinculadas =
+    Object.keys(itensPorCodigoAE).length + Object.keys(itensPorTituloAE).length;
+  if (totalAEsVinculadas === 0) return undefined;
+
+  return {
+    abaUtilizada,
+    origem: "colunas_escopo",
+    totalQuestoesProva: 0,
+    somaQuestoesCalculada: 0,
+    anosDisponiveis,
+    bimestresDisponiveis,
+    totalAEsVinculadas,
     temDescritores,
     itensPorCodigoAE,
     itensPorTituloAE: Object.keys(itensPorTituloAE).length > 0 ? itensPorTituloAE : undefined,
@@ -1085,33 +1325,35 @@ const GRUPOS_CONCEITOS_DOMINIO: string[][] = [
   ["efeito de sentido", "escolha de palavra", "palavras e expressoes", "ironia", "humor"],
   ["opiniao", "ponto de vista", "argumento", "argumentos", "tese"],
   // Ciências
-  ["celula", "celulas", "celular", "organismo", "organismos", "tecido", "tecidos", "microscopio", "seres vivos"],
-  ["materia", "mistura", "misturas", "substancia", "substancias", "separacao", "transformacao quimica", "transformacoes quimicas", "fisica", "atomo", "atomos", "molecula", "moleculas"],
+  ["celula", "celulas", "celular", "organismo", "organismos", "tecido", "tecidos", "microscopio", "seres vivos", "unicelulares", "pluricelulares", "biosfera"],
+  ["materia", "mistura", "misturas", "substancia", "substancias", "separacao", "transformacao quimica", "transformacoes quimicas", "fisica", "atomo", "atomos", "molecula", "moleculas", "materiais"],
   ["energia", "calor", "temperatura", "termica", "eletricidade", "circuito", "circuitos", "corrente eletrica", "combustivel", "combustiveis"],
-  ["sistema solar", "planeta", "planetas", "terra", "lua", "eclipse", "rotacao", "translacao", "estacoes", "atmosfera", "efeito estufa", "camada de ozonio"],
+  ["sistema solar", "planeta", "planetas", "terra", "lua", "eclipse", "rotacao", "translacao", "estacoes", "atmosfera", "efeito estufa", "camada de ozonio", "esfericidade", "eratostenes", "satelites", "sombras"],
+  ["litosfera", "hidrosfera", "crosta", "manto", "nucleo", "campo magnetico", "bussola", "rochas", "igneas", "sedimentares", "metamorficas", "metamorfismo", "fosseis", "fossilizacao", "placas tectonicas", "vulcoes", "terremotos", "tsunamis"],
   ["ecossistema", "ecossistemas", "cadeia alimentar", "teia alimentar", "bioma", "biomas", "biodiversidade", "fotossintese", "decomposicao"],
-  ["corpo humano", "sistema nervoso", "sistema digestorio", "respiratorio", "circulatorio", "locomotor", "reproducao", "puberdade", "vacina", "vacinacao", "imunizacao", "saude"],
+  ["corpo humano", "sistema nervoso", "neuronio", "neuronios", "estimulos", "sistema digestorio", "respiratorio", "circulatorio", "locomotor", "reproducao", "puberdade", "vacina", "vacinacao", "imunizacao", "saude", "virus", "bacterias", "doencas"],
   ["genetica", "hereditariedade", "dna", "gene", "genes", "cromossomo", "evolucao", "selecao natural", "darwin", "lamarck"],
   ["onda", "ondas", "luz", "som", "radiacao", "eletromagnetica", "forca", "movimento", "gravidade", "maquinas simples"],
   // História
-  ["fontes historicas", "tempo historico", "patrimonio", "memoria", "arqueologia", "pre historia", "sedentarizacao", "agricultura"],
-  ["antiguidade", "mesopotamia", "egito", "grecia", "roma", "imperio romano", "cidadania ateniense", "democracia grega"],
+  ["fontes historicas", "tempo historico", "tempo cronologico", "calendario", "patrimonio", "patrimonio imaterial", "memoria", "arqueologia", "pre historia", "neolitico", "paleolitico", "sedentarizacao", "agricultura", "povoamento", "serra da capivara", "rotas migratorias"],
+  ["antiguidade", "mesopotamia", "uruk", "jerico", "egito", "grecia", "roma", "imperio romano", "cidadania ateniense", "democracia grega", "civilizacoes"],
   ["idade media", "feudalismo", "feudo", "igreja medieval", "cruzadas", "bizantino", "islamismo"],
-  ["renascimento", "humanismo", "reforma protestante", "contrarreforma", "grandes navegacoes", "expansao maritima", "mercantilismo", "absolutismo"],
+  ["renascimento", "humanismo", "reforma protestante", "contrarreforma", "grandes navegacoes", "expansao maritima", "rotas comerciais", "mercantilismo", "absolutismo"],
   ["colonizacao", "brasil colonia", "america portuguesa", "escravidao", "escravizados", "indigenas", "povos indigenas", "engenho", "mineracao", "bandeirantes"],
   ["iluminismo", "revolucao francesa", "revolucao industrial", "independencia", "imperio", "primeiro reinado", "segundo reinado", "abolicao", "republica"],
   ["guerra mundial", "guerra fria", "fascismo", "nazismo", "era vargas", "ditadura", "ditadura militar", "redemocratizacao", "direitos humanos", "constituicao"],
   // Geografia
-  ["cartografia", "mapa", "mapas", "escala", "coordenadas geograficas", "latitude", "longitude", "fuso horario", "projecao cartografica", "paisagem", "lugar", "espaco geografico"],
-  ["relevo", "hidrografia", "bacia hidrografica", "clima", "climatico", "vegetacao", "solo", "placas tectonicas", "intemperismo", "erosao"],
+  ["cartografia", "mapa", "mapas", "escala", "coordenadas geograficas", "latitude", "longitude", "paralelos", "meridianos", "fuso horario", "fusos horarios", "projecao cartografica", "projecoes cartograficas", "orientacao espacial", "paisagem", "lugar", "espaco geografico"],
+  ["relevo", "hidrografia", "hidrosfera", "ciclo hidrologico", "bacia hidrografica", "clima", "climatico", "mudancas climaticas", "aquecimento global", "solsticios", "equinocios", "vegetacao", "solo", "placas tectonicas", "intemperismo", "erosao"],
   ["urbanizacao", "cidade", "cidades", "campo", "rural", "populacao", "demografia", "migracao", "migracoes", "desigualdade social"],
-  ["globalizacao", "industria", "industrializacao", "agropecuaria", "comercio", "blocos economicos", "economia", "trabalho", "capitalismo"],
-  ["geopolitica", "territorio", "fronteira", "fronteiras", "estado nacao", "conflitos", "america latina", "africa", "europa", "asia", "oceania"],
+  ["globalizacao", "industria", "industrializacao", "revolucao industrial", "setor primario", "setor secundario", "setor terciario", "extrativismo", "agropecuaria", "agricultura", "pecuaria", "comercio", "servicos", "blocos economicos", "economia", "trabalho", "capitalismo"],
+  ["geopolitica", "territorio", "tratados territoriais", "regionalizacao", "regioes brasileiras", "fronteira", "fronteiras", "estado nacao", "conflitos", "america latina", "africa", "europa", "asia", "oceania"],
   ["meio ambiente", "sustentabilidade", "desmatamento", "poluicao", "recursos naturais", "recursos hidricos", "impactos ambientais"],
   // Língua Inglesa
-  ["reading", "comprehension", "skimming", "scanning", "cognatos", "cognates", "false friends", "inferencia lexical"],
-  ["simple present", "simple past", "present continuous", "future", "going to", "will", "modal", "modals", "imperative", "verb to be", "verbo", "verbos"],
-  ["linking words", "conectivos", "conjuncoes", "pronouns", "adjectives", "adverbs", "prepositions", "vocabulary", "vocabulario"],
+  ["reading", "comprehension", "skimming", "scanning", "cognatos", "cognatas", "cognates", "false friends", "inferencia lexical"],
+  ["simple present", "simple past", "present continuous", "future", "going to", "will", "modal", "modals", "imperative", "verb to be", "action verbs", "verbo", "verbos"],
+  ["linking words", "conectivos", "conjuncoes", "pronouns", "question words", "adjectives", "adverbs", "prepositions", "vocabulary", "vocabulario"],
+  ["greetings", "saudacoes", "classroom", "rotina", "routine", "moradia", "preferences", "hobbies", "nationalities", "countries", "alphabet", "spelling", "forms", "formulario"],
   ["biography", "news", "headline", "poster", "infographic", "email", "comic", "lyrics", "interview", "review", "advertisement"],
 ];
 
@@ -1308,13 +1550,56 @@ export function vincularProvaPaulistaAosGrupos(
     ];
 
     const aulasEnriquecidas = grupo.aulas.map((aula) => {
-      const conteudosVinculados = vincularConteudosAvaliadosNaAula(
-        aula,
-        dadosPP.conteudosAvaliados
-      );
+      // Se a própria aula já possui descritores/conteúdos estruturados nas colunas da planilha, prioriza vínculo direto exato
+      let descritoresAula: DescritorVinculadoAula[];
+      if (aula.descritoresDiretosColuna && aula.descritoresDiretosColuna.length > 0 && todosDescritores.length > 0) {
+        const diretosExatos: DescritorVinculadoAula[] = [];
+        const vistos = new Set<string>();
+        aula.descritoresDiretosColuna.forEach((dAula) => {
+          const correspondente = todosDescritores.find(
+            (dGrupo) =>
+              (dAula.codigo &&
+                dGrupo.codigo &&
+                dAula.codigo.toUpperCase() === dGrupo.codigo.toUpperCase()) ||
+              dAula.textoOriginal.toLowerCase() === dGrupo.textoOriginal.toLowerCase()
+          );
+          const alvo = correspondente || dAula;
+          const chave = `${alvo.prioridade}|${alvo.codigo || ""}|${alvo.descricao}`;
+          if (!vistos.has(chave)) {
+            vistos.add(chave);
+            diretosExatos.push({ descritor: alvo, tipoVinculo: "direto" });
+          }
+        });
+        descritoresAula =
+          diretosExatos.length > 0
+            ? diretosExatos
+            : vincularDescritoresNaAula(aula, todosDescritores);
+      } else {
+        descritoresAula = vincularDescritoresNaAula(aula, todosDescritores);
+      }
+
+      let conteudosVinculados: string[];
+      if (
+        provaPaulista.origem === "colunas_escopo" &&
+        aula.conteudosDiretosColuna &&
+        aula.conteudosDiretosColuna.length > 0
+      ) {
+        conteudosVinculados = aula.conteudosDiretosColuna.filter((c) =>
+          dadosPP.conteudosAvaliados.some((item) => item.toLowerCase() === c.toLowerCase())
+        );
+        if (conteudosVinculados.length === 0) {
+          conteudosVinculados = aula.conteudosDiretosColuna;
+        }
+      } else {
+        conteudosVinculados = vincularConteudosAvaliadosNaAula(
+          aula,
+          dadosPP.conteudosAvaliados
+        );
+      }
+
       return {
         ...aula,
-        descritoresProvaPaulista: vincularDescritoresNaAula(aula, todosDescritores),
+        descritoresProvaPaulista: descritoresAula,
         conteudosAvaliadosVinculados:
           conteudosVinculados.length > 0 ? conteudosVinculados : undefined,
       };
@@ -1371,10 +1656,7 @@ async function carregarCurriculoDetalhado(
 ): Promise<ResultadoLeituraCurriculo> {
   // 1. Detectar o ano escolar
   const anoNorm = anoTexto || "";
-  let abaAno = "6º Ano";
-  if (anoNorm.includes("7")) abaAno = "7º Ano";
-  else if (anoNorm.includes("8")) abaAno = "8º Ano";
-  else if (anoNorm.includes("9")) abaAno = "9º Ano";
+  const abaAno = anoNorm.trim() ? normalizarRotuloAnoDisponivel(anoNorm) : "6º Ano";
 
   // 2. Detectar o bimestre
   const bimNorm = bimestreTexto || "1º Bimestre";
@@ -1493,6 +1775,8 @@ async function carregarCurriculoDetalhado(
           const habilidades = lerCelulaTexto(r, cols.habilidades);
           const aprendizagemEssencial = lerCelulaTexto(r, cols.aprendizagemEssencial);
           const descritorSaresp = lerCelulaTexto(r, cols.descritorSaresp);
+          const prioridadeDescritor = lerCelulaTexto(r, cols.prioridadeDescritor);
+          const codigoDescritor = lerCelulaTexto(r, cols.codigoDescritor);
 
           const item: AulaCurriculoItem = {
             id: `${sheetName}_${idx + 1}`,
@@ -1505,6 +1789,8 @@ async function carregarCurriculoDetalhado(
             habilidades,
             aprendizagemEssencial,
             descritorSaresp,
+            prioridadeDescritor: prioridadeDescritor || undefined,
+            codigoDescritor: codigoDescritor || undefined,
           };
 
           itens.push(item);
@@ -1517,11 +1803,69 @@ async function carregarCurriculoDetalhado(
       const anosDisponiveis = Array.from(anosSet).sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true }));
       const bimestresDisponiveis = Array.from(bimestresSet).sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true }));
 
-      // Cruza automaticamente com a aba "Prova Paulista - (Disciplina)" somente quando ela existir para a disciplina
-      const provaPaulista =
+      // 1) Tenta cruzar com a aba "Prova Paulista - (Disciplina)" na planilha ativa
+      let provaPaulista: ResumoProvaPaulista | undefined =
         opcoes.somenteAbaEscopo && componenteCurricular
           ? lerResumoProvaPaulista(planilha, componenteCurricular, anoNorm, bimNumero)
           : undefined;
+
+      // 2) Se a planilha ativa não tiver a aba Prova Paulista (ou não tiver matriz para este período),
+      // busca automaticamente nas demais planilhas de currículo configuradas (ex.: planilha de Escopo memorizada)
+      if (
+        opcoes.somenteAbaEscopo &&
+        componenteCurricular &&
+        (!provaPaulista || provaPaulista.totalAEsVinculadas === 0) &&
+        opcoes.urlsAlternativasProvaPaulista &&
+        opcoes.urlsAlternativasProvaPaulista.length > 0
+      ) {
+        const vistas = new Set<string>([targetUrl]);
+        for (const rawAlt of opcoes.urlsAlternativasProvaPaulista) {
+          const urlAlt = normalizarUrlPlanilha((rawAlt || "").trim());
+          if (!urlAlt || vistas.has(urlAlt)) continue;
+          vistas.add(urlAlt);
+          try {
+            const planilhaAlt = await obterPlanilha(urlAlt, {
+              forcar: Boolean(opcoes.forcarAtualizacao),
+            });
+            const resumoAlt = lerResumoProvaPaulista(
+              planilhaAlt,
+              componenteCurricular,
+              anoNorm,
+              bimNumero
+            );
+            if (resumoAlt && resumoAlt.totalAEsVinculadas > 0) {
+              provaPaulista = resumoAlt;
+              break;
+            }
+            if (resumoAlt && !provaPaulista) {
+              provaPaulista = resumoAlt;
+            }
+          } catch {
+            // Falha silenciosa em URLs alternativas para não bloquear a leitura principal
+          }
+        }
+      }
+
+      // 3) Se não houver matriz ativa de aba "Prova Paulista-(Disciplina)", mas a própria aba tiver
+      // colunas de Descritor SARESP / Prioridade / Código do Descritor, sintetiza a matriz por aula
+      if (
+        opcoes.somenteAbaEscopo &&
+        (!provaPaulista || provaPaulista.totalAEsVinculadas === 0) &&
+        itens.length > 0
+      ) {
+        const sintetizado = sintetizarResumoProvaPaulistaDasAulas(
+          itens,
+          sheetName,
+          anosDisponiveis,
+          bimestresDisponiveis
+        );
+        if (sintetizado) {
+          provaPaulista = sintetizado;
+        }
+      }
+
+      const possuiAbaProvaPaulista = Boolean(provaPaulista);
+      const possuiMatrizNoPeriodo = Boolean(provaPaulista && provaPaulista.totalAEsVinculadas > 0);
 
       return {
         aulas: itens,
@@ -1529,7 +1873,8 @@ async function carregarCurriculoDetalhado(
         abaUtilizada: sheetName,
         anosDisponiveis,
         bimestresDisponiveis,
-        possuiProvaPaulista: Boolean(provaPaulista),
+        possuiAbaProvaPaulista,
+        possuiProvaPaulista: possuiMatrizNoPeriodo,
         provaPaulista,
       };
     }
@@ -1547,6 +1892,7 @@ async function carregarCurriculoDetalhado(
       abaUtilizada: "",
       anosDisponiveis: [],
       bimestresDisponiveis: [],
+      possuiAbaProvaPaulista: false,
       possuiProvaPaulista: false,
     };
   }
@@ -1559,6 +1905,7 @@ async function carregarCurriculoDetalhado(
       abaUtilizada: "",
       anosDisponiveis: [],
       bimestresDisponiveis: [],
+      possuiAbaProvaPaulista: false,
       possuiProvaPaulista: false,
     };
   }
@@ -1572,6 +1919,7 @@ async function carregarCurriculoDetalhado(
     abaUtilizada: abaAno,
     anosDisponiveis: Object.keys(curriculoLocal),
     bimestresDisponiveis: ["1º Bimestre", "2º Bimestre", "3º Bimestre", "4º Bimestre"],
+    possuiAbaProvaPaulista: false,
     possuiProvaPaulista: false,
   };
 }
@@ -1719,11 +2067,12 @@ export async function obterCurriculoEscopoDetalhado(
   bimestreTexto: string,
   customUrl?: string,
   componenteCurricular?: string,
-  opcoes?: { forcarAtualizacao?: boolean }
+  opcoes?: { forcarAtualizacao?: boolean; urlsAlternativasProvaPaulista?: string[] }
 ): Promise<ResultadoLeituraCurriculo> {
   return carregarCurriculoDetalhado(anoTexto, bimestreTexto, customUrl, componenteCurricular, {
     somenteAbaEscopo: true,
     forcarAtualizacao: opcoes?.forcarAtualizacao,
+    urlsAlternativasProvaPaulista: opcoes?.urlsAlternativasProvaPaulista,
   });
 }
 
@@ -1840,10 +2189,18 @@ export function formatarGrupoAprendizagemParaTexto(
     const peso =
       pp.totalQuestoesProva > 0
         ? `${pp.questoes}/${pp.totalQuestoesProva} questões (${pp.percentualProva}%)`
-        : `${pp.questoes} ${pp.questoes === 1 ? "questão" : "questões"}`;
+        : pp.questoes > 0
+          ? `${pp.questoes} ${pp.questoes === 1 ? "questão" : "questões"}`
+          : "";
     const resumoConteudos =
-      pp.conteudosAvaliados.length > 0 ? ` — ${pp.conteudosAvaliados.join("; ")}` : "";
-    linhas.push(`  - Prova Paulista (${peso})${resumoConteudos}`);
+      pp.conteudosAvaliados.length > 0 ? pp.conteudosAvaliados.join("; ") : "";
+    if (peso && resumoConteudos) {
+      linhas.push(`  - Prova Paulista (${peso}) — ${resumoConteudos}`);
+    } else if (peso) {
+      linhas.push(`  - Prova Paulista (${peso})`);
+    } else if (resumoConteudos) {
+      linhas.push(`  - Conteúdos avaliados (Prova Paulista / SARESP): ${resumoConteudos}`);
+    }
   }
 
   return linhas.join("\n");
@@ -1859,10 +2216,14 @@ export function formatarResumoProvaPaulistaParaCopia(
   const pp = grupo.provaPaulista;
   if (!pp) return grupo.aprendizagemEssencial;
 
-  const linhas: string[] = [
-    grupo.aprendizagemEssencial,
-    `Prova Paulista: ${pp.questoes} de ${pp.totalQuestoesProva} questões (${pp.percentualProva}% da prova)`,
-  ];
+  const linhas: string[] = [grupo.aprendizagemEssencial];
+  if (pp.totalQuestoesProva > 0) {
+    linhas.push(
+      `Prova Paulista: ${pp.questoes} de ${pp.totalQuestoesProva} questões (${pp.percentualProva}% da prova)`
+    );
+  } else {
+    linhas.push("Matriz Avaliativa (Prova Paulista / SARESP vinculada por aula)");
+  }
 
   const adicionarPrioridade = (titulo: string, lista: DescritorProvaPaulista[]) => {
     if (lista.length === 0) return;
@@ -1886,6 +2247,58 @@ export function formatarResumoProvaPaulistaParaCopia(
 }
 
 /**
+ * Gera um resumo consolidado de todas as AEs do bimestre (Escopo × Prova Paulista)
+ * para cópia rápida na área de transferência a partir do modal panorâmico.
+ */
+export function formatarResumoBimestreProvaPaulistaParaCopia(params: {
+  disciplina: string;
+  ano: string;
+  bimestre: string;
+  abaEscopo: string;
+  resumoPP?: ResumoProvaPaulista | null;
+  grupos: GrupoAprendizagemEssencial[];
+}): string {
+  const { disciplina, ano, bimestre, abaEscopo, resumoPP, grupos } = params;
+  const cabecalho = [disciplina, ano, bimestre].filter(Boolean).join(" · ");
+  const detalhePP = resumoPP
+    ? resumoPP.totalQuestoesProva > 0
+      ? ` ↔ Prova Paulista: ${resumoPP.abaUtilizada} (${resumoPP.totalQuestoesProva} questões)`
+      : ` · Matriz avaliativa: ${resumoPP.abaUtilizada}`
+    : "";
+  const linhas: string[] = [
+    `CRUZAMENTO CURRICULAR — ${cabecalho || "Escopo × Prova Paulista"}`,
+    `Escopo: ${abaEscopo}${detalhePP}`,
+    "",
+  ];
+
+  grupos.forEach((g) => {
+    const pp = g.provaPaulista;
+    const pesoTexto = pp
+      ? pp.totalQuestoesProva > 0
+        ? `${pp.questoes}/${pp.totalQuestoesProva} questões (${pp.percentualProva}%)`
+        : "Descritores/tópicos vinculados por aula"
+      : "Sem questões vinculadas";
+    linhas.push(`${g.aprendizagemEssencial}`);
+    linhas.push(`  • Escopo: ${g.aulasCount} ${g.aulasCount === 1 ? "aula" : "aulas"} | Prova Paulista: ${pesoTexto}`);
+    if (pp) {
+      const todosDesc = [...pp.prioridade1, ...pp.prioridade2, ...pp.prioridade3];
+      if (todosDesc.length > 0) {
+        const descStr = todosDesc
+          .map((d) => `[P${d.prioridade}] ${d.codigo ? `${d.codigo}: ` : ""}${d.descricao}`)
+          .join(" | ");
+        linhas.push(`  • Descritores: ${descStr}`);
+      }
+      if (pp.conteudosAvaliados.length > 0) {
+        linhas.push(`  • Conteúdos Avaliados: ${pp.conteudosAvaliados.join("; ")}`);
+      }
+    }
+    linhas.push("");
+  });
+
+  return linhas.join("\n").trim();
+}
+
+/**
  * Agrupa as aulas por Aprendizagem Essencial (AE), desmembrando AEs compostas em AEs únicas
  * e ordenando naturalmente pelo número da AE (AE1, AE2, ..., AE10).
  */
@@ -1900,6 +2313,7 @@ export function agruparPorAprendizagemEssencial(
 
     const habilidadesAula = extrairListaHabilidades(item.habilidades);
     const conteudosAula = extrairListaConteudos(item.conteudo);
+    const dadosColunaAula = extrairDescritoresEConteudosDaLinhaAula(item);
 
     segmentos.forEach((seg) => {
       const compartilhadaCom = segmentos
@@ -1934,6 +2348,10 @@ export function agruparPorAprendizagemEssencial(
         objetivos: item.objetivos,
         habilidades: habilidadesAula,
         compartilhadaCom: compartilhadaCom.length > 0 ? compartilhadaCom : undefined,
+        descritoresDiretosColuna:
+          dadosColunaAula.descritores.length > 0 ? dadosColunaAula.descritores : undefined,
+        conteudosDiretosColuna:
+          dadosColunaAula.conteudos.length > 0 ? dadosColunaAula.conteudos : undefined,
       });
       g.aulasCount = g.aulas.length;
 
