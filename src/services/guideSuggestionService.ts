@@ -11,9 +11,12 @@ import {
 } from "./googleSheetsService";
 import {
   obterAulasCurriculo,
+  obterCurriculoEscopoDetalhado,
   agruparPorAprendizagemEssencial,
+  vincularProvaPaulistaAosGrupos,
   formatarLinhaAprendizagemEssencial,
   AulaCurriculoItem,
+  ResumoProvaPaulista,
 } from "./curriculumService";
 import { CINCO_GRANDES_BLOCOS_SOCIOEMOCIONAIS } from "../config/competenciasSocioemocionaisBNCC";
 import {
@@ -254,41 +257,63 @@ async function sugerirConteudosECurriculo(
   texto: string;
   resumo: string;
   aviso?: string;
-  aulas: AulaCurriculoItem[];
 }> {
-  if (data.componenteCurricular) {
-    aplicarDisciplinaSelecionada(data.componenteCurricular);
+  let urlCurriculo = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+  if (!urlCurriculo && data.componenteCurricular) {
+    urlCurriculo = (aplicarDisciplinaSelecionada(data.componenteCurricular) || "").trim();
   }
-  const urlCurriculo = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
   const anoAtivo =
     data.anoEscolar ||
     (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "6º Ano");
   const bimestreAtivo = data.bimestre || "1º Bimestre";
 
   try {
-    // Tenta carregar da planilha conectada; se não houver URL conectada e a disciplina for Matemática (ou compatível com o catálogo local), carrega do catálogo local
-    let aulas = await obterAulasCurriculo(
-      anoAtivo,
-      bimestreAtivo,
-      urlCurriculo,
-      data.componenteCurricular
-    );
+    // Sessão 3 lê exclusivamente abas "Escopo - (Disciplina)" quando há planilha conectada
+    let aulas: AulaCurriculoItem[] = [];
+    let abaUtilizada = "";
+    let provaPaulista: ResumoProvaPaulista | undefined;
 
-    if (aulas.length === 0 && (!data.componenteCurricular || /matem[aá]tica/i.test(data.componenteCurricular))) {
+    if (urlCurriculo) {
+      const resultadoEscopo = await obterCurriculoEscopoDetalhado(
+        anoAtivo,
+        bimestreAtivo,
+        urlCurriculo,
+        data.componenteCurricular
+      );
+      aulas = resultadoEscopo.aulas;
+      abaUtilizada = resultadoEscopo.abaUtilizada;
+      if (resultadoEscopo.possuiProvaPaulista) {
+        provaPaulista = resultadoEscopo.provaPaulista;
+      }
+    }
+
+    if (
+      aulas.length === 0 &&
+      !urlCurriculo &&
+      (!data.componenteCurricular || /matem[aá]tica/i.test(data.componenteCurricular))
+    ) {
       aulas = await obterAulasCurriculo(anoAtivo, bimestreAtivo, "local", "");
     }
 
     if (aulas.length > 0) {
-      const gruposAE = agruparPorAprendizagemEssencial(aulas);
+      const gruposBase = agruparPorAprendizagemEssencial(aulas);
+      const gruposAE = provaPaulista
+        ? vincularProvaPaulistaAosGrupos(gruposBase, provaPaulista)
+        : gruposBase;
       if (gruposAE.length > 0) {
         const linhas = gruposAE
           .map((g) => formatarLinhaAprendizagemEssencial(g.aprendizagemEssencial))
           .filter(Boolean);
 
+        const qtdVinculadasPP = gruposAE.filter((g) => Boolean(g.provaPaulista)).length;
+        const sufixoPP =
+          provaPaulista && qtdVinculadasPP > 0
+            ? ` · Prova Paulista vinculada (${provaPaulista.totalQuestoesProva} questões, ${qtdVinculadasPP} ${qtdVinculadasPP === 1 ? "AE" : "AEs"})`
+            : "";
+
         return {
           texto: linhas.join("\n"),
-          resumo: `Todas as ${gruposAE.length} Aprendizagens Essenciais (incluindo compostas como [AE1/AE2]) de ${aulas.length} aulas foram incluídas.`,
-          aulas,
+          resumo: `Todas as ${gruposAE.length} Aprendizagens Essenciais${abaUtilizada ? ` da aba "${abaUtilizada}"` : ""} (${aulas.length} aulas${sufixoPP}) foram incluídas.`,
         };
       }
 
@@ -299,20 +324,55 @@ async function sugerirConteudosECurriculo(
       const linhasConteudo = conteudosUnicos.map((c, idx) => `• [AE${idx + 1}]: ${c}`);
       return {
         texto: linhasConteudo.join("\n"),
-        resumo: `${conteudosUnicos.length} objetos de conhecimento extraídos da planilha (${aulas.length} aulas).`,
-        aulas,
+        resumo: `${conteudosUnicos.length} objetos de conhecimento extraídos${abaUtilizada ? ` da aba "${abaUtilizada}"` : ""} (${aulas.length} aulas).`,
       };
     }
   } catch (err: any) {
-    console.warn("Aviso ao buscar currículo para sugestão:", err);
+    console.warn("Aviso ao buscar currículo (Escopo) para sugestão da Sessão 3:", err);
+    return {
+      texto: `• [AE1]: Desenvolvimento das habilidades estruturantes e objetos de conhecimento de ${data.componenteCurricular || "disciplina"} previstos no Currículo Paulista para o ${bimestreAtivo} (${anoAtivo}).`,
+      resumo: "Texto base curricular inserido (aba Escopo não encontrada para esta disciplina).",
+      aviso: err?.message || "Na Aba 3 (Conteúdos), conecte uma planilha com aba Escopo - (Disciplina).",
+    };
   }
 
   return {
     texto: `• [AE1]: Desenvolvimento das habilidades estruturantes e objetos de conhecimento de ${data.componenteCurricular || "disciplina"} previstos no Currículo Paulista para o ${bimestreAtivo} (${anoAtivo}).`,
     resumo: "Texto base curricular inserido (planilha de escopo-sequência ainda não conectada).",
     aviso: "Na Aba 3 (Conteúdos), conecte a planilha de Currículo para listar todas as Aprendizagens Essenciais oficiais.",
-    aulas: [],
   };
+}
+
+/**
+ * Busca aulas para a Sessão 5 (Cronograma) preservando a leitura padrão (sem restrição exclusiva de aba Escopo).
+ */
+async function obterAulasParaCronograma(
+  data: LessonPlanState
+): Promise<AulaCurriculoItem[]> {
+  let urlCurriculo = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+  if (!urlCurriculo && data.componenteCurricular) {
+    urlCurriculo = (aplicarDisciplinaSelecionada(data.componenteCurricular) || "").trim();
+  }
+  const anoAtivo =
+    data.anoEscolar ||
+    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "6º Ano");
+  const bimestreAtivo = data.bimestre || "1º Bimestre";
+
+  try {
+    let aulas = await obterAulasCurriculo(
+      anoAtivo,
+      bimestreAtivo,
+      urlCurriculo,
+      data.componenteCurricular
+    );
+    if (aulas.length === 0 && (!data.componenteCurricular || /matem[aá]tica/i.test(data.componenteCurricular))) {
+      aulas = await obterAulasCurriculo(anoAtivo, bimestreAtivo, "local", "");
+    }
+    return aulas;
+  } catch (err) {
+    console.warn("Aviso ao buscar aulas para o cronograma:", err);
+    return [];
+  }
 }
 
 /**
@@ -581,13 +641,13 @@ export async function gerarSugestaoGuiaCompleto(
   };
 
   // Executa buscas independentes em paralelo para máxima velocidade
-  const precisaCurriculo =
-    devePreencher(opcoes.secoes.conteudos, data.objetosConhecimento) ||
-    devePreencher(opcoes.secoes.cronograma, data.cronograma);
+  const precisaConteudos = devePreencher(opcoes.secoes.conteudos, data.objetosConhecimento);
+  const precisaCronograma = devePreencher(opcoes.secoes.cronograma, data.cronograma);
 
   const [
     diagResult,
     curriculoResult,
+    aulasCronograma,
     metodologiasResult,
     avaliacaoResult,
     referenciasResult,
@@ -595,9 +655,12 @@ export async function gerarSugestaoGuiaCompleto(
     devePreencher(opcoes.secoes.diagnostico, data.aprendizagensNaoConsolidadas)
       ? sugerirDiagnostico(data, opcoes.regraDiagnostico)
       : Promise.resolve(null),
-    precisaCurriculo
+    precisaConteudos
       ? sugerirConteudosECurriculo(data)
       : Promise.resolve(null),
+    precisaCronograma
+      ? obterAulasParaCronograma(data)
+      : Promise.resolve<AulaCurriculoItem[]>([]),
     devePreencher(opcoes.secoes.metodologia, data.metodologiaAtiva)
       ? sugerirMetodologias(opcoes.quantidadeMetodologias, data.metodologiaAtiva)
       : Promise.resolve(null),
@@ -692,7 +755,7 @@ export async function gerarSugestaoGuiaCompleto(
     if (devePreencher(opcoes.secoes.cronograma, data.cronograma)) {
       const cronoResult = sugerirCronograma(
         data,
-        curriculoResult?.aulas || [],
+        aulasCronograma,
         opcoes.colunaCronograma
       );
       camposAtualizados.cronograma = cronoResult.texto;

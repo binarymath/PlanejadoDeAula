@@ -1,5 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
-import { AulaCurriculoItem } from "./curriculumService";
+import { AulaCurriculoItem, ResumoProvaPaulista } from "./curriculumService";
 import { SemanaCronogramaInfo } from "../utils/scheduleHelper";
 import { LessonPlanState } from "../types/lessonPlan";
 
@@ -163,6 +163,7 @@ export async function conversarComGeminiCronograma(params: {
   historicoMensagens: { role: "user" | "model"; parts: { text: string }[] }[];
   mensagemUsuario: string;
   marcoAvaliacao?: MarcoAvaliacaoConfig;
+  provaPaulista?: ResumoProvaPaulista | null;
 }): Promise<{ respostaTexto: string; cronogramaFormatado?: string }> {
   const {
     apiKey,
@@ -173,6 +174,7 @@ export async function conversarComGeminiCronograma(params: {
     historicoMensagens,
     mensagemUsuario,
     marcoAvaliacao,
+    provaPaulista,
   } = params;
 
   if (!apiKey) {
@@ -255,6 +257,39 @@ ${semanasResumo.join("\n")}
 `;
   }
 
+  let blocoMatrizProvaPaulistaPrompt = "";
+  if (provaPaulista && provaPaulista.totalAEsVinculadas > 0) {
+    const todosItensPP = [
+      ...Object.values(provaPaulista.itensPorCodigoAE),
+      ...Object.values(provaPaulista.itensPorTituloAE || {}),
+    ];
+    const linhasMatriz = todosItensPP.map((item) => {
+      const p1 = item.prioridade1
+        .map((d) => (d.codigo ? `${d.codigo} (${d.descricao})` : d.descricao))
+        .join("; ");
+      const p2 = item.prioridade2
+        .map((d) => (d.codigo ? `${d.codigo}` : d.descricao))
+        .join("; ");
+      const conteudos = item.conteudosAvaliados.slice(0, 4).join("; ");
+      const detalhes = [
+        p1 ? `Prioridade 1: ${p1}` : "",
+        p2 ? `Prioridade 2: ${p2}` : "",
+        conteudos ? `Conteúdos avaliados: ${conteudos}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | ");
+      return `- ${item.codigoAE} (${item.questoes}/${item.totalQuestoesProva} questões - ${item.percentualProva}%)${detalhes ? `: ${detalhes}` : ""}`;
+    });
+
+    if (linhasMatriz.length > 0) {
+      blocoMatrizProvaPaulistaPrompt = `
+MATRIZ OFICIAL DA PROVA PAULISTA VINCULADA AO ESCOPO (Aba "${provaPaulista.abaUtilizada}" - Total: ${provaPaulista.totalQuestoesProva} questões):
+${linhasMatriz.join("\n")}
+- Ao organizar o ritmo das aulas e a revisão de véspera, dê atenção especial às AEs com maior peso percentual na Prova Paulista e aos descritores de Prioridade 1.
+`;
+    }
+  }
+
   const systemInstruction = `
 Você é um assistente pedagógico especialista em planejamento escolar paulista (SEDUC-SP / Currículo Paulista / BNCC) e elaboração de cronogramas para o Guia Bimestral.
 
@@ -266,7 +301,7 @@ O professor está organizando o Cronograma Escolar do:
 
 DADOS EXTRAÍDOS DA PLANILHA OFICIAL DE OBJETOS DE CONHECIMENTO (Coluna escolhida: "${colunaEscolhida}" - Total de ${itensColuna.length} aulas):
 ${itensColuna.join("\n")}
-
+${blocoMatrizProvaPaulistaPrompt}
 ${blocoCalendarioPrompt}
 ${blocoRegrasMarcoPrompt}
 

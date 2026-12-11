@@ -20,6 +20,7 @@ import {
   WandSparkles,
   CheckCircle2,
   Sparkles,
+  RefreshCw,
 } from "lucide-react";
 import {
   LessonPlanState,
@@ -34,11 +35,11 @@ import { SpreadsheetConnector } from "../common/SpreadsheetConnector";
 import { calcularAulasPrevistas } from "../../utils/classCalculator";
 import {
   obterDisciplinasCadastradas,
+  obterConfiguracaoLinks,
+  obterTodasUrlsCurriculoConfiguradas,
   aplicarDisciplinaSelecionada,
   cadastrarNovaDisciplina,
   removerDisciplinaCadastrada,
-  fundirDisciplinas,
-  DisciplinaFundida,
   STORAGE_KEYS,
 } from "../../services/configLinksService";
 import {
@@ -48,6 +49,11 @@ import {
   limparNomeComponente,
   normalizarTexto,
 } from "../../services/googleSheetsService";
+import {
+  DisciplinaEscopoOrigem,
+  obterDisciplinasEscopoDeUrls,
+  obterChaveCanonicaDisciplina,
+} from "../../services/curriculumService";
 import { urlParaBase64 } from "../../utils/imageHelper";
 import { GuideSuggestionModal } from "../common/GuideSuggestionModal";
 import {
@@ -125,68 +131,202 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     };
   }, [data.calendarioBimestres]);
 
-  // Lista de disciplinas do arquivo JSON
+  // Listas SEPARADAS: Disciplinas Oficiais (Planilhas) vs. Disciplinas Vinculadas (Sistema / JSON)
   const [disciplinasJSON, setDisciplinasJSON] = useState<string[]>(() => obterDisciplinasCadastradas());
   const [disciplinasColunaD, setDisciplinasColunaD] = useState<string[]>([]);
+  const [disciplinasEscopo, setDisciplinasEscopo] = useState<DisciplinaEscopoOrigem[]>([]);
+  const [atualizandoDisciplinas, setAtualizandoDisciplinas] = useState<boolean>(false);
+  const [origemDisciplinaSelecionada, setOrigemDisciplinaSelecionada] = useState<"oficial" | "vinculada" | null>(null);
   const [cadastrandoNovaDisc, setCadastrandoNovaDisc] = useState<boolean>(false);
   const [novaDiscTexto, setNovaDiscTexto] = useState<string>("");
 
-  // Disciplinas fundidas (Planilha Oficial + JSON do Sistema sem duplicidades)
-  const disciplinasFundidas = useMemo(() => {
-    return fundirDisciplinas(disciplinasColunaD, disciplinasJSON);
-  }, [disciplinasColunaD, disciplinasJSON]);
+  const obterChaveDisciplina = (nome: string): string => {
+    const limpo = limparNomeComponente(nome);
+    return obterChaveCanonicaDisciplina(limpo) || normalizarTexto(limpo);
+  };
 
-  // Disciplina selecionada atual dentro da lista fundida (se houver correspondência canônica)
-  const disciplinaAtualFundida = useMemo(() => {
+  // Disciplinas Oficiais (Planilha de Diagnóstico + abas Escopo da planilha de currículo, sem duplicidades)
+  const disciplinasOficiais = useMemo(() => {
+    const mapa = new Map<string, { nome: string; chaveCanonica: string; urlEscopo?: string }>();
+
+    disciplinasColunaD.forEach((nomeBruto) => {
+      const nomeLimpo = limparNomeComponente(nomeBruto);
+      if (!nomeLimpo) return;
+      const chave = obterChaveDisciplina(nomeLimpo);
+      if (!mapa.has(chave)) {
+        mapa.set(chave, { nome: nomeLimpo, chaveCanonica: chave });
+      }
+    });
+
+    disciplinasEscopo.forEach((itemEscopo) => {
+      const nomeLimpo = limparNomeComponente(itemEscopo.nome);
+      if (!nomeLimpo) return;
+      const chave = itemEscopo.chaveCanonica || obterChaveDisciplina(nomeLimpo);
+      const existente = mapa.get(chave);
+      if (existente) {
+        if (!existente.urlEscopo && itemEscopo.urlOrigem) {
+          existente.urlEscopo = itemEscopo.urlOrigem;
+        }
+      } else {
+        mapa.set(chave, {
+          nome: nomeLimpo,
+          chaveCanonica: chave,
+          urlEscopo: itemEscopo.urlOrigem,
+        });
+      }
+    });
+
+    return Array.from(mapa.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }, [disciplinasColunaD, disciplinasEscopo]);
+
+  // Disciplinas Vinculadas (salvas no JSON do Sistema em planilhas.disciplinas)
+  const disciplinasVinculadas = useMemo(() => {
+    const config = obterConfiguracaoLinks();
+    const discObj: Record<string, string> =
+      (config?.planilhas?.disciplinas as Record<string, string>) ||
+      ((config as any)?.disciplinas as Record<string, string>) ||
+      {};
+    const mapa = new Map<string, { nome: string; chaveCanonica: string; chaveSistemaOriginal: string; urlCurriculo: string }>();
+    disciplinasJSON.forEach((nomeSistema) => {
+      const nomeLimpo = limparNomeComponente(nomeSistema);
+      if (!nomeLimpo) return;
+      const chave = obterChaveDisciplina(nomeLimpo);
+      if (!mapa.has(chave)) {
+        mapa.set(chave, {
+          nome: nomeLimpo,
+          chaveCanonica: chave,
+          chaveSistemaOriginal: nomeSistema,
+          urlCurriculo: (discObj[nomeSistema] || discObj[nomeLimpo] || "").trim(),
+        });
+      }
+    });
+    return Array.from(mapa.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }, [disciplinasJSON]);
+
+  // Identifica a disciplina selecionada atual em cada lista separadamente
+  const disciplinaAtualInfo = useMemo(() => {
     if (!data.componenteCurricular) return null;
-    const chaveAtual = normalizarTexto(limparNomeComponente(data.componenteCurricular));
-    return disciplinasFundidas.find((d) => d.chaveCanonica === chaveAtual) || null;
-  }, [disciplinasFundidas, data.componenteCurricular]);
+    const chaveAtual = obterChaveDisciplina(data.componenteCurricular);
+    const emOficiais = disciplinasOficiais.find((d) => d.chaveCanonica === chaveAtual) || null;
+    const emVinculadas = disciplinasVinculadas.find((d) => d.chaveCanonica === chaveAtual) || null;
 
-  useEffect(() => {
-    const handleAtualizarDisciplinas = () => {
-      setDisciplinasJSON(obterDisciplinasCadastradas());
-    };
-    window.addEventListener("storage_links_updated", handleAtualizarDisciplinas);
-    window.addEventListener("storage", handleAtualizarDisciplinas);
-    return () => {
-      window.removeEventListener("storage_links_updated", handleAtualizarDisciplinas);
-      window.removeEventListener("storage", handleAtualizarDisciplinas);
-    };
-  }, []);
+    if (origemDisciplinaSelecionada === "vinculada" && emVinculadas) {
+      return { origem: "vinculada" as const, nome: emVinculadas.nome, chaveSistemaOriginal: emVinculadas.chaveSistemaOriginal };
+    }
+    if (origemDisciplinaSelecionada === "oficial" && emOficiais) {
+      return { origem: "oficial" as const, nome: emOficiais.nome };
+    }
+
+    // Inferência inicial quando o plano é recarregado: compara a URL ativa com a URL vinculada no JSON
+    const urlAtiva = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+    if (emVinculadas && emVinculadas.urlCurriculo && emVinculadas.urlCurriculo === urlAtiva && !emOficiais) {
+      return { origem: "vinculada" as const, nome: emVinculadas.nome, chaveSistemaOriginal: emVinculadas.chaveSistemaOriginal };
+    }
+    if (emOficiais) {
+      return { origem: "oficial" as const, nome: emOficiais.nome };
+    }
+    if (emVinculadas) {
+      return { origem: "vinculada" as const, nome: emVinculadas.nome, chaveSistemaOriginal: emVinculadas.chaveSistemaOriginal };
+    }
+    return null;
+  }, [disciplinasOficiais, disciplinasVinculadas, data.componenteCurricular, origemDisciplinaSelecionada]);
 
   // Busca disciplinas e turmas diretamente na Planilha de Diagnóstico conectada
   const [turmasPlanilha, setTurmasPlanilha] = useState<string[]>([]);
 
-  useEffect(() => {
-    const urlDiag = localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "";
-    if (!urlDiag.trim()) {
-      setDisciplinasColunaD([]);
-      setTurmasPlanilha([]);
-      return;
+  const recarregarDisciplinasDasPlanilhas = async (forcar = false) => {
+    if (forcar) setAtualizandoDisciplinas(true);
+    try {
+      const urlsCurriculo = obterTodasUrlsCurriculoConfiguradas();
+      const urlDiag = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "").trim();
+
+      const [escopoRes, diagDiscsRes, diagTurmasRes] = await Promise.allSettled([
+        urlsCurriculo.length > 0
+          ? obterDisciplinasEscopoDeUrls(urlsCurriculo, { forcar })
+          : Promise.resolve<DisciplinaEscopoOrigem[]>([]),
+        urlDiag
+          ? obterDisciplinasDaPlanilhaDiagnostico(undefined, urlDiag)
+          : Promise.resolve<string[]>([]),
+        urlDiag
+          ? obterTurmasDaPlanilhaDiagnostico(urlDiag)
+          : Promise.resolve<string[]>([]),
+      ]);
+
+      if (escopoRes.status === "fulfilled") {
+        setDisciplinasEscopo(escopoRes.value);
+        const itemExplicito = escopoRes.value.find((d) => d.explicitaEscopo && d.urlOrigem);
+        if (itemExplicito) {
+          localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, itemExplicito.urlOrigem);
+        }
+      }
+      if (diagDiscsRes.status === "fulfilled") {
+        setDisciplinasColunaD(diagDiscsRes.value);
+      }
+      if (diagTurmasRes.status === "fulfilled") {
+        setTurmasPlanilha(diagTurmasRes.value);
+      }
+    } finally {
+      if (forcar) setAtualizandoDisciplinas(false);
     }
+  };
 
+  useEffect(() => {
     let ativo = true;
-    obterDisciplinasDaPlanilhaDiagnostico(undefined, urlDiag.trim())
-      .then((discs) => {
-        if (!ativo) return;
-        setDisciplinasColunaD(discs);
-      })
-      .catch((err) => {
-        console.warn("Falha ao buscar disciplinas da coluna D na Identificação:", err);
-      });
 
-    obterTurmasDaPlanilhaDiagnostico(urlDiag.trim())
-      .then((salas) => {
-        if (!ativo) return;
-        setTurmasPlanilha(salas);
-      })
-      .catch((err) => {
-        console.warn("Falha ao buscar turmas da planilha na Identificação:", err);
-      });
+    const carregarTudo = () => {
+      if (!ativo) return;
+      setDisciplinasJSON(obterDisciplinasCadastradas());
 
+      const urlsCurriculo = obterTodasUrlsCurriculoConfiguradas();
+      if (urlsCurriculo.length === 0) {
+        setDisciplinasEscopo([]);
+      } else {
+        obterDisciplinasEscopoDeUrls(urlsCurriculo)
+          .then((discs) => {
+            if (!ativo) return;
+            setDisciplinasEscopo(discs);
+            const itemExplicito = discs.find((d) => d.explicitaEscopo && d.urlOrigem);
+            if (itemExplicito) {
+              localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, itemExplicito.urlOrigem);
+            }
+          })
+          .catch(() => {
+            // Falha silenciosa: mantém as demais origens de disciplinas
+          });
+      }
+
+      const urlDiag = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "").trim();
+      if (!urlDiag) {
+        setDisciplinasColunaD([]);
+        setTurmasPlanilha([]);
+      } else {
+        obterDisciplinasDaPlanilhaDiagnostico(undefined, urlDiag)
+          .then((discs) => {
+            if (ativo) setDisciplinasColunaD(discs);
+          })
+          .catch((err) => {
+            console.warn("Falha ao buscar disciplinas da coluna D na Identificação:", err);
+          });
+
+        obterTurmasDaPlanilhaDiagnostico(urlDiag)
+          .then((salas) => {
+            if (ativo) setTurmasPlanilha(salas);
+          })
+          .catch((err) => {
+            console.warn("Falha ao buscar turmas da planilha na Identificação:", err);
+          });
+      }
+    };
+
+    carregarTudo();
+    window.addEventListener("storage_links_updated", carregarTudo);
+    window.addEventListener("storage", carregarTudo);
+    window.addEventListener("sheet_cache_updated", carregarTudo);
     return () => {
       ativo = false;
+      window.removeEventListener("storage_links_updated", carregarTudo);
+      window.removeEventListener("storage", carregarTudo);
+      window.removeEventListener("sheet_cache_updated", carregarTudo);
     };
   }, []);
 
@@ -708,45 +848,40 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
         </div>
 
         <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="block text-xs font-semibold text-slate-600 uppercase">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 uppercase whitespace-nowrap">
               Componente Curricular:
             </label>
-            <div className="flex items-center gap-2">
-              {disciplinaAtualFundida ? (
-                disciplinaAtualFundida.origemPlanilhaOficial && disciplinaAtualFundida.origemSistema ? (
-                  <span className="text-[11px] text-sky-600 font-semibold" title="Identificada na planilha e vinculada à matriz curricular">
-                    ✔ Oficial • Vinculada
-                  </span>
-                ) : disciplinaAtualFundida.origemPlanilhaOficial ? (
-                  <span className="text-[11px] text-amber-600 font-semibold" title="Identificada na coluna D da planilha oficial">
-                    ✔ Oficial (Planilha)
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-sky-600 font-semibold" title="Cadastrada no sistema">
-                    ✔ Salva no Sistema
-                  </span>
-                )
-              ) : null}
-
-              {!cadastrandoNovaDisc && (
+            {!cadastrandoNovaDisc && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => recarregarDisciplinasDasPlanilhas(true)}
+                  disabled={atualizandoDisciplinas}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-sky-700 font-medium whitespace-nowrap transition-colors disabled:opacity-50"
+                  title="Recarregar disciplinas oficiais direto das planilhas de Diagnóstico e Escopo (ignora cache)"
+                >
+                  <RefreshCw className={`w-3 h-3 ${atualizandoDisciplinas ? "animate-spin" : ""}`} />
+                  <span>{atualizandoDisciplinas ? "Atualizando..." : "Atualizar"}</span>
+                </button>
+                <span className="text-[11px] text-slate-300 select-none">|</span>
                 <button
                   type="button"
                   onClick={() => setCadastrandoNovaDisc(true)}
-                  className="text-[11px] text-sky-600 hover:text-sky-800 font-semibold hover:underline"
+                  className="text-[11px] text-sky-600 hover:text-sky-800 font-semibold hover:underline whitespace-nowrap"
                 >
                   + Cadastrar
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {!cadastrandoNovaDisc ? (
             <div className="space-y-1.5">
               <select
                 value={
-                  disciplinaAtualFundida
-                    ? disciplinaAtualFundida.nome
+                  disciplinaAtualInfo
+                    ? `${disciplinaAtualInfo.origem}::${disciplinaAtualInfo.nome}`
                     : data.componenteCurricular
                     ? "__outro__"
                     : ""
@@ -756,52 +891,82 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                   if (val === "__cadastrar__") {
                     setCadastrandoNovaDisc(true);
                   } else if (val === "__outro__") {
+                    setOrigemDisciplinaSelecionada(null);
                     onChange("componenteCurricular", "");
+                  } else if (val.startsWith("oficial::")) {
+                    const nome = val.slice("oficial::".length);
+                    setOrigemDisciplinaSelecionada("oficial");
+                    onChange("componenteCurricular", nome);
+                    const itemOficial = disciplinasOficiais.find((d) => d.nome === nome);
+                    const urlEscopo = (
+                      itemOficial?.urlEscopo ||
+                      localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO) ||
+                      ""
+                    ).trim();
+                    const urlAtual = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+                    if (urlEscopo && urlEscopo !== urlAtual) {
+                      localStorage.setItem(STORAGE_KEYS.CURRICULO, urlEscopo);
+                      window.dispatchEvent(new Event("storage_links_updated"));
+                    }
+                  } else if (val.startsWith("vinculada::")) {
+                    const nome = val.slice("vinculada::".length);
+                    setOrigemDisciplinaSelecionada("vinculada");
+                    onChange("componenteCurricular", nome);
+                    aplicarDisciplinaSelecionada(nome);
                   } else {
-                    onChange("componenteCurricular", val);
-                    aplicarDisciplinaSelecionada(val);
+                    setOrigemDisciplinaSelecionada(null);
+                    onChange("componenteCurricular", "");
                   }
                 }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:bg-white focus:ring-2 focus:ring-sky-500 focus:outline-none transition-all text-sm font-medium"
               >
                 <option value="">Selecione ou identifique a disciplina...</option>
 
-                {/* Lista Unificada e Fundida de Disciplinas (Ordem Alfabética) */}
-                {disciplinasFundidas.map((item) => (
-                  <option key={`fund_${item.chaveCanonica}`} value={item.nome}>
-                    {item.nome}
-                    {item.origemPlanilhaOficial && item.origemSistema
-                      ? " (Oficial • Vinculada)"
-                      : item.origemPlanilhaOficial
-                      ? " (Oficial)"
-                      : " (Personalizada)"}
-                  </option>
-                ))}
+                {disciplinasOficiais.length > 0 && (
+                  <optgroup label="Disciplinas Oficiais (Planilha)">
+                    {disciplinasOficiais.map((item) => (
+                      <option key={`oficial_${item.chaveCanonica}`} value={`oficial::${item.nome}`}>
+                        {item.nome} (Oficial)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+
+                {disciplinasVinculadas.length > 0 && (
+                  <optgroup label="Disciplinas Vinculadas (Sistema / JSON)">
+                    {disciplinasVinculadas.map((item) => (
+                      <option key={`vinculada_${item.chaveCanonica}`} value={`vinculada::${item.nome}`}>
+                        {item.nome} (Vinculada)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
 
                 <option value="__cadastrar__">+ Cadastrar nova disciplina...</option>
                 <option value="__outro__">Digitar manualmente...</option>
               </select>
 
-              {/* Botão para gerenciar/remover se estiver cadastrada no sistema JSON */}
-              {disciplinaAtualFundida && disciplinaAtualFundida.origemSistema && (
+              {/* Botão para gerenciar/remover quando selecionada nas Disciplinas Vinculadas (JSON) */}
+              {disciplinaAtualInfo && disciplinaAtualInfo.origem === "vinculada" && (
                 <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
                   <span>
-                    Disciplina cadastrada no sistema: <strong>{disciplinaAtualFundida.nome}</strong>
+                    Disciplina vinculada no sistema: <strong>{disciplinaAtualInfo.nome}</strong>
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       if (
                         window.confirm(
-                          `Deseja remover "${disciplinaAtualFundida.nome}" das disciplinas salvas no sistema? Você poderá usar a planilha própria ou recadastrá-la quando quiser.`
+                          `Deseja remover "${disciplinaAtualInfo.nome}" das disciplinas vinculadas no sistema? Você poderá usar as disciplinas oficiais ou recadastrá-la quando quiser.`
                         )
                       ) {
-                        removerDisciplinaCadastrada(disciplinaAtualFundida.chaveSistemaOriginal || disciplinaAtualFundida.nome);
+                        removerDisciplinaCadastrada(disciplinaAtualInfo.chaveSistemaOriginal || disciplinaAtualInfo.nome);
+                        setOrigemDisciplinaSelecionada(null);
                         onChange("componenteCurricular", "");
                       }
                     }}
                     className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800 font-semibold"
-                    title="Excluir do sistema para usar planilha própria"
+                    title="Excluir do sistema para usar a planilha oficial"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>Excluir do Sistema</span>
@@ -810,7 +975,7 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
               )}
 
               {/* Se o professor escolheu Outro ou a disciplina não consta na lista, exibe input para digitar livremente */}
-              {!disciplinaAtualFundida && data.componenteCurricular !== undefined && (
+              {!disciplinaAtualInfo && data.componenteCurricular !== undefined && (
                 <input
                   type="text"
                   value={data.componenteCurricular}

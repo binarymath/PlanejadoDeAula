@@ -23,7 +23,7 @@ import {
   obterGeminiApiKey,
   conversarComGeminiCronograma,
 } from "../../services/geminiScheduleService";
-import { AulaCurriculoItem } from "../../services/curriculumService";
+import { AulaCurriculoItem, ResumoProvaPaulista } from "../../services/curriculumService";
 import { SemanaCronogramaInfo } from "../../utils/scheduleHelper";
 import { LessonPlanState } from "../../types/lessonPlan";
 
@@ -34,6 +34,7 @@ interface GeminiScheduleAssistantProps {
   colunaEscolhida: ColunaCurriculoOpcao;
   onColunaChange: (coluna: ColunaCurriculoOpcao) => void;
   onAplicarCronograma: (cronograma: string) => void;
+  provaPaulista?: ResumoProvaPaulista | null;
 }
 
 export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = ({
@@ -43,6 +44,7 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
   colunaEscolhida,
   onColunaChange,
   onAplicarCronograma,
+  provaPaulista,
 }) => {
   const [apiKey, setApiKey] = useState<string>(() => obterGeminiApiKey());
   const [mensagens, setMensagens] = useState<ChatMensagem[]>([]);
@@ -135,6 +137,7 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
         historicoMensagens: historico,
         mensagemUsuario: textoParaEnviar,
         marcoAvaliacao,
+        provaPaulista,
       });
 
       const modelMsg: ChatMensagem = {

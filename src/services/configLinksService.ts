@@ -38,11 +38,43 @@ export const STORAGE_KEYS = {
   DIAGNOSTICO: "planejador_url_planilha_diagnostico",
   DIAGNOSTICO_ANTERIOR: "planejador_url_planilha_diagnostico_anterior",
   CURRICULO: "planejador_url_planilha_curriculo",
+  CURRICULO_ESCOPO: "planejador_url_planilha_curriculo_escopo",
   SOCIOEMOCIONAL: "planejador_url_planilha_socioemocional",
   METODOLOGIAS: "planejador_url_planilha_metodologias",
   AVALIACAO: "planejador_url_planilha_avaliacao",
   REFERENCIAS: "planejador_url_planilha_referencias",
 };
+
+/**
+ * Retorna todas as URLs únicas de planilhas de currículo/escopo disponíveis
+ * (URL ativa, URL de Escopo memorizada e URLs cadastradas em planilhas.disciplinas).
+ */
+export function obterTodasUrlsCurriculoConfiguradas(): string[] {
+  const urls: string[] = [];
+  const vistas = new Set<string>();
+
+  const adicionar = (raw?: string | null) => {
+    const limpa = (raw || "").trim();
+    if (!limpa || vistas.has(limpa)) return;
+    vistas.add(limpa);
+    urls.push(limpa);
+  };
+
+  adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO));
+  adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO));
+
+  const config = obterConfiguracaoLinks();
+  const discObj: Record<string, string> =
+    (config?.planilhas?.disciplinas as Record<string, string>) ||
+    ((config as any)?.disciplinas as Record<string, string>) ||
+    {};
+
+  Object.values(discObj).forEach((u) => {
+    if (typeof u === "string") adicionar(u);
+  });
+
+  return urls;
+}
 
 /**
  * Lê a configuração JSON salva

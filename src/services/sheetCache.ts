@@ -148,11 +148,21 @@ function buscarDaRede(url: string): Promise<EntradaCache> {
   const existente = emAndamento.get(url);
   if (existente) return existente;
 
+  const anterior = memoria.get(url);
   const promessa = baixarEProcessar(url)
     .then((parsed) => {
       const entrada: EntradaCache = { url, ts: Date.now(), ...parsed };
       memoria.set(url, entrada);
       void salvarDb(entrada);
+      if (typeof window !== "undefined") {
+        const abasMudaram =
+          !anterior ||
+          anterior.sheetNames.length !== parsed.sheetNames.length ||
+          anterior.sheetNames.some((n, i) => n !== parsed.sheetNames[i]);
+        if (abasMudaram) {
+          window.dispatchEvent(new CustomEvent("sheet_cache_updated", { detail: { url } }));
+        }
+      }
       return entrada;
     })
     .finally(() => emAndamento.delete(url));

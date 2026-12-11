@@ -8,7 +8,9 @@ import {
 } from "../../utils/scheduleHelper";
 import {
   obterAulasCurriculo,
+  obterCurriculoEscopoDetalhado,
   AulaCurriculoItem,
+  ResumoProvaPaulista,
 } from "../../services/curriculumService";
 import { ColunaCurriculoOpcao } from "../../services/geminiScheduleService";
 import { GeminiScheduleAssistant } from "../common/GeminiScheduleAssistant";
@@ -44,6 +46,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   fullWidth = false,
 }) => {
   const [aulasCurriculo, setAulasCurriculo] = useState<AulaCurriculoItem[]>([]);
+  const [resumoProvaPaulista, setResumoProvaPaulista] = useState<ResumoProvaPaulista | null>(null);
   const [colunaEscolhida, setColunaEscolhida] = useState<ColunaCurriculoOpcao>("conteudo");
   const [modoCronograma, setModoCronograma] = useState<"manual" | "ia">("manual");
   const [rascunhoSemanas, setRascunhoSemanas] = useState<SemanaRascunho[]>([]);
@@ -56,27 +59,47 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   const anoAtivo = data.anoEscolar || (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
   const bimestreAtivo = data.bimestre || "";
 
-  // Carrega as aulas da aba correspondente da planilha de Objetos de Conhecimento se houver URL conectada
+  // Carrega as aulas da aba de Escopo correspondente (e a matriz da Prova Paulista, somente se a disciplina possuir)
   useEffect(() => {
     let ativo = true;
     const carregarAulas = async () => {
       const urlCurriculo = localStorage.getItem(STORAGE_CURRICULO_URL_KEY) || "";
       if (!urlCurriculo || !data.componenteCurricular.trim()) {
         setAulasCurriculo([]);
+        setResumoProvaPaulista(null);
         return;
       }
 
       try {
-        const aulas = await obterAulasCurriculo(
+        const resultado = await obterCurriculoEscopoDetalhado(
           anoAtivo,
           bimestreAtivo,
           urlCurriculo,
           data.componenteCurricular
         );
-        if (ativo) setAulasCurriculo(aulas);
-      } catch (error) {
-        console.error("Erro ao carregar aulas do currículo:", error);
-        if (ativo) setAulasCurriculo([]);
+        if (ativo) {
+          setAulasCurriculo(resultado.aulas);
+          setResumoProvaPaulista(resultado.possuiProvaPaulista ? resultado.provaPaulista || null : null);
+        }
+      } catch {
+        try {
+          const aulas = await obterAulasCurriculo(
+            anoAtivo,
+            bimestreAtivo,
+            urlCurriculo,
+            data.componenteCurricular
+          );
+          if (ativo) {
+            setAulasCurriculo(aulas);
+            setResumoProvaPaulista(null);
+          }
+        } catch (error) {
+          console.error("Erro ao carregar aulas do currículo:", error);
+          if (ativo) {
+            setAulasCurriculo([]);
+            setResumoProvaPaulista(null);
+          }
+        }
       }
     };
 
@@ -883,6 +906,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
         colunaEscolhida={colunaEscolhida}
         onColunaChange={setColunaEscolhida}
         onAplicarCronograma={handleAplicarDoGemini}
+        provaPaulista={resumoProvaPaulista}
       />}
 
       {/* Caixa de Texto do Cronograma para DOCX */}
