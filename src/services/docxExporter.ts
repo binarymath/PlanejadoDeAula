@@ -77,7 +77,9 @@ export async function generateAndDownloadDocx(data: LessonPlanState, customFileN
 
       nomeEscola: data.nomeEscola || "________________________________________________",
       nomeProfessor: data.nomeProfessor || "_______________________________",
-      componenteCurricular: data.componenteCurricular || "___________________",
+      componenteCurricular: data.componenteCurricular
+        ? data.componenteCurricular.toLocaleUpperCase("pt-BR")
+        : "___________________",
       anoEscolar: data.anoEscolar || "__________",
       bimestre: bimestreFormatado,
       aulasPrevistas: data.aulasPrevistas || "____",

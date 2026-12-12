@@ -272,7 +272,7 @@ Você é um assistente pedagógico especialista em planejamento escolar paulista
 O professor está organizando o Cronograma Escolar do:
 - Ano Escolar: ${plano.anoEscolar || "Ensino Fundamental"}
 - Bimestre: ${plano.bimestre || "1º Bimestre"}
-- Componente Curricular: ${plano.componenteCurricular || "Matemática"}
+- Componente Curricular: ${plano.componenteCurricular ? plano.componenteCurricular.toLocaleUpperCase("pt-BR") : "MATEMÁTICA"}
 - Carga de aulas semanais calculadas: ${plano.aulasPrevistas || "Conforme grade"}
 
 DADOS EXTRAÍDOS DA PLANILHA OFICIAL DE OBJETOS DE CONHECIMENTO (Opção escolhida: "${labelOpcaoAtiva}" - Total de ${itensColuna.length} itens):

@@ -62,6 +62,10 @@ export const App: React.FC = () => {
         return {
           ...initialLessonPlanState,
           ...parsed,
+          componenteCurricular:
+            typeof parsed.componenteCurricular === "string"
+              ? parsed.componenteCurricular.toLocaleUpperCase("pt-BR")
+              : initialLessonPlanState.componenteCurricular,
           turmas: parsed.turmas && Array.isArray(parsed.turmas) && parsed.turmas.length > 0
             ? parsed.turmas
             : initialLessonPlanState.turmas,
@@ -94,19 +98,27 @@ export const App: React.FC = () => {
   }, [data]);
 
   const handleFieldChange = (field: keyof LessonPlanState, value: string) => {
+    const normalizedValue =
+      field === "componenteCurricular" && typeof value === "string"
+        ? value.toLocaleUpperCase("pt-BR")
+        : value;
     setData((prev) => ({
       ...prev,
-      [field]: value,
-      ...(field === "componenteCurricular" && prev.componenteCurricular !== value
+      [field]: normalizedValue,
+      ...(field === "componenteCurricular" && prev.componenteCurricular !== normalizedValue
         ? { objetosConhecimento: "" }
         : {}),
     }));
   };
 
   const handleBatchFieldChange = (fields: Partial<LessonPlanState>) => {
+    const normalizedFields =
+      typeof fields.componenteCurricular === "string"
+        ? { ...fields, componenteCurricular: fields.componenteCurricular.toLocaleUpperCase("pt-BR") }
+        : fields;
     setData((prev) => ({
       ...prev,
-      ...fields,
+      ...normalizedFields,
     }));
   };
 

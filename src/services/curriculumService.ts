@@ -272,7 +272,7 @@ function extrairNomeDisciplinaDaAbaEscopo(
       !/^\d+[a-z]?$/.test(norm) &&
       !/^\d+o?ano$/.test(norm)
     ) {
-      return { nome: nomeLimpo, explicitaEscopo: true };
+      return { nome: nomeLimpo.toLocaleUpperCase("pt-BR"), explicitaEscopo: true };
     }
   }
 
@@ -280,7 +280,7 @@ function extrairNomeDisciplinaDaAbaEscopo(
     const direto = limparSufixoCodigoDisciplina(bruto);
     const normDireto = normalizarNomeAba(direto);
     if (direto && normDireto && Boolean(ALIASES_DISCIPLINA[normDireto])) {
-      return { nome: direto, explicitaEscopo: false };
+      return { nome: direto.toLocaleUpperCase("pt-BR"), explicitaEscopo: false };
     }
   }
 

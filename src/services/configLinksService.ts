@@ -414,8 +414,18 @@ export function cadastrarNovaDisciplina(nomeDisciplina: string, urlPlanilhaCurri
     configAtual.planilhas = {};
   }
   const discMap: Record<string, string> = (configAtual.planilhas.disciplinas as Record<string, string>) || {};
+  const chaveAlvo = normalizarTexto(nomeLimpo);
+  let urlExistente = discMap[nomeLimpo] || "";
+  for (const k of Object.keys(discMap)) {
+    if (k !== nomeLimpo && normalizarTexto(limparNomeComponente(k)) === chaveAlvo) {
+      if (!urlExistente && typeof discMap[k] === "string" && discMap[k].trim()) {
+        urlExistente = discMap[k].trim();
+      }
+      delete discMap[k];
+    }
+  }
   if (!discMap[nomeLimpo]) {
-    discMap[nomeLimpo] = urlPlanilhaCurriculo?.trim() || "";
+    discMap[nomeLimpo] = urlPlanilhaCurriculo?.trim() || urlExistente;
   }
   configAtual.planilhas.disciplinas = discMap;
 
@@ -527,14 +537,24 @@ export function removerTodasDisciplinasCadastradas(): void {
  */
 export function gerarBackupCompleto(dadosAtuais: LessonPlanState): BackupCompletoPlanejadorJSON {
   const configSalva = obterConfiguracaoLinks();
-  const discNome = dadosAtuais.componenteCurricular?.trim() || "Matemática";
+  const discNome = limparNomeComponente(dadosAtuais.componenteCurricular || "") || "MATEMÁTICA";
 
-  const disciplinasSalvas =
+  const disciplinasBrutas: Record<string, string> =
     configSalva?.planilhas?.disciplinas ||
     (configSalva as any)?.disciplinas ||
     {
       [discNome]: localStorage.getItem(STORAGE_KEYS.CURRICULO) || "",
     };
+
+  const disciplinasSalvas: Record<string, string> = {};
+  Object.entries(disciplinasBrutas).forEach(([k, v]) => {
+    const chave = limparNomeComponente(k);
+    if (chave && typeof v === "string") {
+      if (!disciplinasSalvas[chave] || v.trim()) {
+        disciplinasSalvas[chave] = v;
+      }
+    }
+  });
 
   return {
     planilhas: {
@@ -555,7 +575,12 @@ export function gerarBackupCompleto(dadosAtuais: LessonPlanState): BackupComplet
       referencias: localStorage.getItem(STORAGE_KEYS.REFERENCIAS) || "",
       disciplinas: disciplinasSalvas,
     },
-    planejamento: dadosAtuais,
+    planejamento: {
+      ...dadosAtuais,
+      componenteCurricular: dadosAtuais.componenteCurricular
+        ? dadosAtuais.componenteCurricular.toLocaleUpperCase("pt-BR")
+        : "",
+    },
   };
 }
 
@@ -619,12 +644,18 @@ export function restaurarBackupCompleto(
   const disciplinasObj = planilhas?.disciplinas || backup.disciplinas;
   let disciplinaAtiva = "";
   if (backup.planejamento && backup.planejamento.componenteCurricular) {
-    disciplinaAtiva = backup.planejamento.componenteCurricular;
+    disciplinaAtiva = limparNomeComponente(String(backup.planejamento.componenteCurricular));
   }
 
   if (disciplinasObj) {
     const listaDiscs = Object.keys(disciplinasObj);
-    const alvo = disciplinaAtiva && disciplinasObj[disciplinaAtiva] ? disciplinaAtiva : listaDiscs[0];
+    const chaveAtiva = normalizarTexto(disciplinaAtiva);
+    const alvo =
+      (disciplinaAtiva &&
+        listaDiscs.find(
+          (k) => k === disciplinaAtiva || normalizarTexto(limparNomeComponente(k)) === chaveAtiva
+        )) ||
+      listaDiscs[0];
     if (alvo && disciplinasObj[alvo]) {
       localStorage.setItem(STORAGE_KEYS.CURRICULO, disciplinasObj[alvo].trim());
     }
@@ -636,6 +667,10 @@ export function restaurarBackupCompleto(
     const dadosCombinados: LessonPlanState = {
       ...initialLessonPlanState,
       ...backup.planejamento,
+      componenteCurricular:
+        typeof backup.planejamento.componenteCurricular === "string"
+          ? backup.planejamento.componenteCurricular.toLocaleUpperCase("pt-BR")
+          : initialLessonPlanState.componenteCurricular,
     };
 
     // Se o backup tiver logoEscolaUrl mas o logoEscolaBase64 estiver vazio, converte assincronamente em background

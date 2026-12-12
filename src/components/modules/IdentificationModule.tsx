@@ -669,7 +669,9 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
       const first = rawData[0];
       if (first["Escola"]) onChange("nomeEscola", first["Escola"]);
       if (first["Professor"] || first["Nome"]) onChange("nomeProfessor", first["Professor"] || first["Nome"]);
-      if (first["Disciplina"] || first["Componente"]) onChange("componenteCurricular", first["Disciplina"] || first["Componente"]);
+      if (first["Disciplina"] || first["Componente"]) {
+        onChange("componenteCurricular", limparNomeComponente(String(first["Disciplina"] || first["Componente"])));
+      }
       if (first["Turma"] || first["Ano"]) onChange("anoEscolar", first["Turma"] || first["Ano"]);
       if (first["Bimestre"]) onChange("bimestre", first["Bimestre"]);
     }
@@ -1299,10 +1301,10 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
               {!disciplinaAtualInfo && data.componenteCurricular !== undefined && (
                 <input
                   type="text"
-                  value={data.componenteCurricular}
-                  onChange={(e) => onChange("componenteCurricular", e.target.value)}
+                  value={data.componenteCurricular.toLocaleUpperCase("pt-BR")}
+                  onChange={(e) => onChange("componenteCurricular", e.target.value.toLocaleUpperCase("pt-BR"))}
                   placeholder="Digite o nome da disciplina manualmente..."
-                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-sky-500 focus:outline-none transition-all text-xs"
+                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-sky-500 focus:outline-none transition-all text-xs uppercase"
                 />
               )}
             </div>
@@ -1312,12 +1314,12 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
               <input
                 type="text"
                 value={novaDiscTexto}
-                onChange={(e) => setNovaDiscTexto(e.target.value)}
+                onChange={(e) => setNovaDiscTexto(e.target.value.toLocaleUpperCase("pt-BR"))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    if (novaDiscTexto.trim()) {
-                      const nome = novaDiscTexto.trim();
+                    const nome = limparNomeComponente(novaDiscTexto);
+                    if (nome) {
                       cadastrarNovaDisciplina(nome);
                       onChange("componenteCurricular", nome);
                       setNovaDiscTexto("");
@@ -1326,14 +1328,14 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                   }
                 }}
                 placeholder="Nome da nova disciplina..."
-                className="flex-1 px-2.5 py-1.5 bg-white border border-sky-300 rounded text-xs text-slate-800 focus:ring-1 focus:ring-sky-500 outline-none"
+                className="flex-1 px-2.5 py-1.5 bg-white border border-sky-300 rounded text-xs text-slate-800 focus:ring-1 focus:ring-sky-500 outline-none uppercase"
                 autoFocus
               />
               <button
                 type="button"
                 onClick={() => {
-                  if (novaDiscTexto.trim()) {
-                    const nome = novaDiscTexto.trim();
+                  const nome = limparNomeComponente(novaDiscTexto);
+                  if (nome) {
                     cadastrarNovaDisciplina(nome);
                     onChange("componenteCurricular", nome);
                     setNovaDiscTexto("");

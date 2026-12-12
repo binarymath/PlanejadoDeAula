@@ -135,7 +135,11 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                   </div>
                   <div>
                     <span className="font-bold">Componente Curricular: </span>
-                    <span>{data.componenteCurricular || "______________________"}</span>
+                    <span>
+                      {data.componenteCurricular
+                        ? data.componenteCurricular.toLocaleUpperCase("pt-BR")
+                        : "______________________"}
+                    </span>
                   </div>
                 </div>
 

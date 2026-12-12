@@ -421,11 +421,11 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
   );
   const rotuloAreaCN =
     areaCN === "quimica"
-      ? "Química"
+      ? "QUÍMICA"
       : areaCN === "fisica"
-        ? "Física"
+        ? "FÍSICA"
         : areaCN === "biologia"
-          ? "Biologia"
+          ? "BIOLOGIA"
           : "";
 
   // Reseta o fallback de 9º Ano (CN nos 2º–4º Bim) e o filtro de afinidade ao mudar contexto
@@ -1689,7 +1689,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                     {areaCN && descritores.some((d) => Boolean(d.origemMapeada)) ? (
                       <>
                         <strong>Base diagnóstica dos 9º Anos (EF):</strong> exibindo descritores de{" "}
-                        <strong>Ciências</strong> ({fonteCoorte9Ano.origemLabel}) para{" "}
+                        <strong>CIÊNCIAS</strong> ({fonteCoorte9Ano.origemLabel}) para{" "}
                         <strong>{rotuloAreaCN} — 1ª Série (EM)</strong>.
                       </>
                     ) : (
@@ -1717,7 +1717,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                               : "text-slate-600 hover:bg-slate-50"
                           }`}
                         >
-                          Todos de Ciências ({descritores.length})
+                          Todos de CIÊNCIAS ({descritores.length})
                         </button>
                         <button
                           type="button"

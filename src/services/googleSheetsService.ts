@@ -504,14 +504,16 @@ function obterChaveDisciplinaDiagnostico(nome: string): string {
 }
 
 /**
- * Limpa códigos e sufixos numéricos do nome do componente (ex: "Matemática - 2700" -> "Matemática")
+ * Limpa códigos e sufixos numéricos do nome do componente e padroniza em caixa alta
+ * (ex: "Matemática - 2700" -> "MATEMÁTICA")
  */
 export function limparNomeComponente(nome: string): string {
   if (!nome) return "";
   return nome
     .replace(/\s*[-–]\s*\d+\s*$/, "") // remove sufixo como "- 2700" ou "- 2800"
     .replace(/\s*\(\s*\d+\s*\)\s*$/, "") // remove sufixo como "(2700)"
-    .trim();
+    .trim()
+    .toLocaleUpperCase("pt-BR");
 }
 
 /**
@@ -739,7 +741,7 @@ export async function carregarDescritoresDaAba(
     descritores = extrairComFiltro(
       "ciencias",
       "ciencias",
-      "Ciências (9º Ano EF)",
+      "CIÊNCIAS (9º Ano EF)",
       true
     );
   }
