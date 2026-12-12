@@ -3,6 +3,8 @@ import {
   STORAGE_KEYS,
   aplicarDisciplinaSelecionada,
   obterTodasUrlsCurriculoConfiguradas,
+  obterUrlCurriculoPorSegmento,
+  obterUrlsDiagnosticoPorSegmento,
 } from "./configLinksService";
 import {
   getSheetNames,
@@ -12,6 +14,11 @@ import {
   padronizarNomeTurma,
   formatarPorcentagem2Casas,
   extrairValorPorcentagem,
+  formatarNomeSalaDaAba,
+  extrairSegmentoEscolar,
+  extrairNivelEscolar,
+  ehAbaCurriculoOuProvaPaulista,
+  ehDisciplinaCienciasNaturezaEM,
 } from "./googleSheetsService";
 import {
   obterAulasCurriculo,
@@ -27,7 +34,12 @@ import {
   obterSemanasEstruturadas,
   gerarCronogramaPorDatas,
 } from "../utils/scheduleHelper";
-import { ColunaCurriculoOpcao } from "./geminiScheduleService";
+import {
+  ColunaCurriculoOpcao,
+  distribuirItensNasSemanas,
+  escolherMelhorOpcaoDisponivel,
+  resolverOpcoesConteudoCronograma,
+} from "./scheduleContentService";
 import { carregarMetodologiasAtivas, MetodologiaAtivaItem } from "./methodologyService";
 import { fetchAvaliacaoPlanilha, AVALIACOES_PADRAO } from "./evaluationService";
 import { fetchReferenciasPlanilha, REFERENCIAS_PADRAO } from "./referencesService";
@@ -71,7 +83,7 @@ export interface ResultadoSugestaoGuia {
 export const OPCOES_SUGESTAO_PADRAO: OpcoesSugestaoGuia = {
   modoPreenchimento: "substituir_tudo",
   regraDiagnostico: "top2",
-  colunaCronograma: "conteudo",
+  colunaCronograma: "tituloConteudo",
   quantidadeMetodologias: 3,
   secoes: {
     diagnostico: true,
@@ -84,12 +96,6 @@ export const OPCOES_SUGESTAO_PADRAO: OpcoesSugestaoGuia = {
   },
 };
 
-function formatarNomeSalaDaAba(aba: string): string {
-  const match = aba.match(/^(\d)\s*([A-Za-z])/);
-  if (match) return `${match[1]}${match[2].toUpperCase()}`;
-  return aba.replace(/[-–].*$/, "").trim().toUpperCase();
-}
-
 /**
  * 2. Gera texto para Diagnóstico / Aprendizagens Não Consolidadas
  * Por padrão apresenta apenas as 2 aprendizagens com menor aproveitamento.
@@ -98,8 +104,16 @@ async function sugerirDiagnostico(
   data: LessonPlanState,
   regra: RegraDiagnosticoOpcao
 ): Promise<{ texto: string; resumo: string; aviso?: string }> {
-  const urlAtual = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "").trim();
-  const urlAnterior = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR) || "").trim();
+  const segmentoAtivo =
+    extrairSegmentoEscolar(data.anoEscolar) ||
+    extrairSegmentoEscolar((data.turmas || []).find((t) => t.nome.trim())?.nome || "");
+
+  const urlsDiag = obterUrlsDiagnosticoPorSegmento(segmentoAtivo);
+  const urlsDiagEF = obterUrlsDiagnosticoPorSegmento("ef");
+  const urlAtual = urlsDiag.urlAtual || urlsDiag.urlAtualOutroSegmento;
+  const urlAnterior = urlsDiag.urlAnterior || urlsDiag.urlAnteriorOutroSegmento;
+  const urlAnteriorEF = urlsDiagEF.urlAnterior || urlsDiagEF.urlAtual;
+  const areaCN = ehDisciplinaCienciasNaturezaEM(data.componenteCurricular);
 
   const turmasCadastradas = Array.from(
     new Set(
@@ -116,7 +130,7 @@ async function sugerirDiagnostico(
   const isPrimeiroBimestre = (data.bimestre || "").includes("1");
   const sufixoBim = obterSufixoBimestreRecuperacao(data.bimestre);
 
-  if (!urlAtual && !urlAnterior) {
+  if (!urlAtual && !urlAnterior && !urlAnteriorEF) {
     const turmasStr = turmasCadastradas.length > 0 ? turmasCadastradas.join(", ") : data.anoEscolar || "Turma";
     const textoFallback = isPrimeiroBimestre
       ? `• [${turmasStr}: Sondagem Inicial]: Retomada e diagnóstico das duas aprendizagens essenciais com menor aproveitamento do ano anterior para nivelamento da turma.`
@@ -129,59 +143,90 @@ async function sugerirDiagnostico(
   }
 
   try {
-    const [abasAtuais, abasAnteriores] = await Promise.all([
+    const [abasAtuaisBrutas, abasAnterioresBrutas, abasAnteriorEFBrutas] = await Promise.all([
       urlAtual ? getSheetNames(urlAtual).catch(() => [] as string[]) : Promise.resolve([] as string[]),
       urlAnterior ? getSheetNames(urlAnterior).catch(() => [] as string[]) : Promise.resolve([] as string[]),
+      urlAnteriorEF && urlAnteriorEF !== urlAnterior && urlAnteriorEF !== urlAtual
+        ? getSheetNames(urlAnteriorEF).catch(() => [] as string[])
+        : Promise.resolve([] as string[]),
     ]);
+    const abasAtuais = abasAtuaisBrutas.filter((a) => !ehAbaCurriculoOuProvaPaulista(a));
+    const abasAnteriores = abasAnterioresBrutas.filter((a) => !ehAbaCurriculoOuProvaPaulista(a));
+    const abasAnteriorEF = (
+      urlAnteriorEF === urlAnterior
+        ? abasAnteriores
+        : urlAnteriorEF === urlAtual
+          ? abasAtuais
+          : abasAnteriorEFBrutas.filter((a) => !ehAbaCurriculoOuProvaPaulista(a))
+    ).filter((a) => extrairNivelEscolar(a) === "9" && extrairSegmentoEscolar(a) !== "em");
 
     const mapaAgrupado = new Map<string, { sala: string; taxa: string; valorNum: number }[]>();
     let totalTurmasComDados = 0;
 
     for (const turmaNome of turmasCadastradas) {
-      const infoHist = obterTurmaHistoricaAlvo(turmaNome, data.bimestre);
-      // No 1º bimestre, prioriza a planilha anterior (ou atual) buscando a coorte histórica
+      const infoHist = obterTurmaHistoricaAlvo(turmaNome, data.bimestre, segmentoAtivo);
+      const ehPrimeiraSerieEM =
+        segmentoAtivo === "em" && extrairNivelEscolar(turmaNome) === "1";
+
+      // Para 1ª Série (EM) no 1º Bimestre (e fallback de Química/Física/Biologia), prioriza os 9º Anos da planilha EF anterior
       const usarAnteriorPrimeiro = isPrimeiroBimestre && abasAnteriores.length > 0;
-      const listaFontes: { url: string; abas: string[] }[] = usarAnteriorPrimeiro
-        ? [
-            { url: urlAnterior, abas: abasAnteriores },
-            { url: urlAtual, abas: abasAtuais },
-          ]
-        : [
-            { url: urlAtual, abas: abasAtuais },
-            { url: urlAnterior, abas: abasAnteriores },
-          ];
+      const listaFontes: { url: string; abas: string[] }[] = [];
+      if (ehPrimeiraSerieEM && isPrimeiroBimestre && urlAnteriorEF && abasAnteriorEF.length > 0) {
+        listaFontes.push({ url: urlAnteriorEF, abas: abasAnteriorEF });
+      }
+      if (usarAnteriorPrimeiro) {
+        listaFontes.push({ url: urlAnterior, abas: abasAnteriores });
+        listaFontes.push({ url: urlAtual, abas: abasAtuais });
+      } else {
+        listaFontes.push({ url: urlAtual, abas: abasAtuais });
+        listaFontes.push({ url: urlAnterior, abas: abasAnteriores });
+      }
+      if (ehPrimeiraSerieEM && !isPrimeiroBimestre && areaCN && urlAnteriorEF && abasAnteriorEF.length > 0) {
+        listaFontes.push({ url: urlAnteriorEF, abas: abasAnteriorEF });
+      }
 
       let abaEncontrada = "";
       let urlEncontrada = "";
+      let descritores: Awaited<ReturnType<typeof carregarDescritoresDaAba>> = [];
 
       for (const fonte of listaFontes) {
         if (!fonte.url || fonte.abas.length === 0) continue;
         const alvosSala = [infoHist.turmaHistorica, infoHist.turmaAtual].filter(Boolean);
 
+        let abaCandidata = "";
         for (const alvo of alvosSala) {
           const matchExato =
             fonte.abas.find(
               (a) => formatarNomeSalaDaAba(a) === alvo && a.toUpperCase().includes(sufixoBim)
             ) || fonte.abas.find((a) => formatarNomeSalaDaAba(a) === alvo);
           if (matchExato) {
-            abaEncontrada = matchExato;
-            urlEncontrada = fonte.url;
+            abaCandidata = matchExato;
             break;
           }
         }
-        if (abaEncontrada) break;
+        // Na transição 1ª Série -> 9º Ano, se as turmas foram reagrupadas e a letra exata não existir, usa o 1º 9º Ano disponível
+        if (!abaCandidata && ehPrimeiraSerieEM && fonte.url === urlAnteriorEF && fonte.abas.length > 0) {
+          abaCandidata =
+            fonte.abas.find((a) => a.toUpperCase().includes(sufixoBim)) || fonte.abas[0];
+        }
+
+        if (!abaCandidata) continue;
+
+        const carregados = await carregarDescritoresDaAba(
+          abaCandidata,
+          data.componenteCurricular,
+          fonte.url,
+          { permitirFallbackCiencias9Ano: ehPrimeiraSerieEM && Boolean(areaCN) }
+        );
+        if (carregados.length > 0) {
+          abaEncontrada = abaCandidata;
+          urlEncontrada = fonte.url;
+          descritores = carregados;
+          break;
+        }
       }
 
-      if (!abaEncontrada || !urlEncontrada) continue;
-
-      // carregarDescritoresDaAba já retorna ordenado da menor taxa de acerto para a maior
-      const descritores = await carregarDescritoresDaAba(
-        abaEncontrada,
-        data.componenteCurricular,
-        urlEncontrada
-      );
-
-      if (descritores.length === 0) continue;
+      if (!abaEncontrada || !urlEncontrada || descritores.length === 0) continue;
       totalTurmasComDados++;
 
       let selecionados = descritores;
@@ -262,13 +307,14 @@ async function sugerirConteudosECurriculo(
   resumo: string;
   aviso?: string;
 }> {
-  let urlCurriculo = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+  const anoAtivo =
+    data.anoEscolar ||
+    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
+  const segmentoAtivo = extrairSegmentoEscolar(anoAtivo);
+  let urlCurriculo = obterUrlCurriculoPorSegmento(segmentoAtivo);
   if (!urlCurriculo && data.componenteCurricular) {
     urlCurriculo = (aplicarDisciplinaSelecionada(data.componenteCurricular) || "").trim();
   }
-  const anoAtivo =
-    data.anoEscolar ||
-    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "6º Ano");
   const bimestreAtivo = data.bimestre || "1º Bimestre";
 
   try {
@@ -283,7 +329,7 @@ async function sugerirConteudosECurriculo(
         bimestreAtivo,
         urlCurriculo,
         data.componenteCurricular,
-        { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas() }
+        { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(segmentoAtivo) }
       );
       aulas = resultadoEscopo.aulas;
       abaUtilizada = resultadoEscopo.abaUtilizada;
@@ -349,21 +395,42 @@ async function sugerirConteudosECurriculo(
 }
 
 /**
- * Busca aulas para a Sessão 5 (Cronograma) preservando a leitura padrão (sem restrição exclusiva de aba Escopo).
+ * Busca aulas e matriz da Prova Paulista para a Sessão 5 (Cronograma).
  */
 async function obterAulasParaCronograma(
   data: LessonPlanState
-): Promise<AulaCurriculoItem[]> {
-  let urlCurriculo = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+): Promise<{ aulas: AulaCurriculoItem[]; provaPaulista?: ResumoProvaPaulista }> {
+  const anoAtivo =
+    data.anoEscolar ||
+    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
+  const segmentoAtivo = extrairSegmentoEscolar(anoAtivo);
+  let urlCurriculo = obterUrlCurriculoPorSegmento(segmentoAtivo);
   if (!urlCurriculo && data.componenteCurricular) {
     urlCurriculo = (aplicarDisciplinaSelecionada(data.componenteCurricular) || "").trim();
   }
-  const anoAtivo =
-    data.anoEscolar ||
-    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "6º Ano");
   const bimestreAtivo = data.bimestre || "1º Bimestre";
 
   try {
+    if (urlCurriculo && data.componenteCurricular.trim()) {
+      try {
+        const detalhado = await obterCurriculoEscopoDetalhado(
+          anoAtivo,
+          bimestreAtivo,
+          urlCurriculo,
+          data.componenteCurricular,
+          { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(segmentoAtivo) }
+        );
+        if (detalhado.aulas.length > 0) {
+          return {
+            aulas: detalhado.aulas,
+            provaPaulista: detalhado.possuiProvaPaulista ? detalhado.provaPaulista : undefined,
+          };
+        }
+      } catch {
+        // fallback para leitura padrão de aulas
+      }
+    }
+
     let aulas = await obterAulasCurriculo(
       anoAtivo,
       bimestreAtivo,
@@ -373,10 +440,10 @@ async function obterAulasParaCronograma(
     if (aulas.length === 0 && (!data.componenteCurricular || /matem[aá]tica/i.test(data.componenteCurricular))) {
       aulas = await obterAulasCurriculo(anoAtivo, bimestreAtivo, "local", "");
     }
-    return aulas;
+    return { aulas };
   } catch (err) {
     console.warn("Aviso ao buscar aulas para o cronograma:", err);
-    return [];
+    return { aulas: [] };
   }
 }
 
@@ -407,13 +474,13 @@ function sugerirSocioemocionais(textoAtual?: string): { texto: string; resumo: s
 }
 
 /**
- * 5. Gera texto para o Cronograma por Mês e Datas:
- * Traz os números de cada aula naquela semana (ex: "Aula 1: ...", "Aula 2: ...") e inclui TODAS as aulas.
+ * 5. Gera texto para o Cronograma por Mês e Datas utilizando o resolvedor centralizado.
  */
 function sugerirCronograma(
   data: LessonPlanState,
   aulasCurriculo: AulaCurriculoItem[],
-  colunaEscolhida: ColunaCurriculoOpcao
+  colunaEscolhida: ColunaCurriculoOpcao,
+  provaPaulista?: ResumoProvaPaulista
 ): { texto: string; resumo: string; aviso?: string } {
   const semanasEstruturadas = obterSemanasEstruturadas(
     data.dataInicioBimestre,
@@ -434,51 +501,26 @@ function sugerirCronograma(
     };
   }
 
-  const obterTextoAula = (aula: AulaCurriculoItem): string => {
-    switch (colunaEscolhida) {
-      case "aprendizagemEssencial":
-        return aula.aprendizagemEssencial;
-      case "habilidades":
-        return aula.habilidades;
-      case "objetivos":
-        return aula.objetivos;
-      case "descritorSaresp":
-        return aula.descritorSaresp;
-      default:
-        return aula.conteudo;
-    }
-  };
+  const anoAtivo =
+    data.anoEscolar ||
+    (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
 
-  // Monta todos os itens numerados ("Aula 1: ...", "Aula 2: ...", etc.) sem omitir nenhuma aula
-  const itensNumerados = aulasCurriculo
-    .map((aula, idx) => {
-      const numAula = aula.aula || idx + 1;
-      const textoBase = (obterTextoAula(aula) || aula.conteudo || "").trim();
-      if (!textoBase) return "";
-      return /^Aula\s+\d+\s*:/i.test(textoBase)
-        ? textoBase
-        : `Aula ${numAula}: ${textoBase}`;
-    })
-    .filter(Boolean);
+  const opcoes = resolverOpcoesConteudoCronograma({
+    aulasCurriculo,
+    provaPaulista,
+    anoEscolar: anoAtivo,
+    objetosConhecimento: data.objetosConhecimento,
+    aprendizagensNaoConsolidadas: data.aprendizagensNaoConsolidadas,
+  });
 
-  if (itensNumerados.length > 0) {
-    const pesos = semanasEstruturadas.map((semana) => semana.aulasPrevistas);
-    const pesoTotal = pesos.reduce((total, peso) => total + peso, 0);
-    const pesosDistribuicao = pesoTotal > 0 ? pesos : pesos.map(() => 1);
-    const capacidadeTotal = pesosDistribuicao.reduce((total, peso) => total + peso, 0);
-    const itensPorSemana = semanasEstruturadas.map(() => [] as string[]);
-    let acumulado = 0;
-    const limites = pesosDistribuicao.map((peso) => {
-      acumulado += peso;
-      return acumulado;
-    });
+  const colunaEfetiva = escolherMelhorOpcaoDisponivel(opcoes, colunaEscolhida);
+  const opcaoAtiva = opcoes.find((o) => o.id === colunaEfetiva);
+  const itens = opcaoAtiva?.itens || [];
 
-    // Inclui TODAS as aulas sequencialmente (Aula 1, Aula 2, ..., Aula N) sem descartar duplicatas de título
-    itensNumerados.forEach((item, index) => {
-      const ponto = ((index + 0.5) / itensNumerados.length) * capacidadeTotal;
-      const indiceSemana = limites.findIndex((limite) => ponto < limite);
-      const alvo = Math.max(indiceSemana, 0);
-      itensPorSemana[alvo].push(item);
+  if (itens.length > 0) {
+    const itensPorSemana = distribuirItensNasSemanas(itens, semanasEstruturadas, {
+      alinharBlocosAoInicio:
+        colunaEfetiva === "blocosAE" || colunaEfetiva === "objetosSecao3",
     });
 
     const meses = new Map<string, string[]>();
@@ -497,9 +539,14 @@ function sugerirCronograma(
       .map(([mes, linhas]) => `${mes}:\n${linhas.join("\n")}`)
       .join("\n\n");
 
+    const unidade =
+      itens.length === 1
+        ? opcaoAtiva?.unidadeSingular || "item"
+        : opcaoAtiva?.unidadePlural || "itens";
+
     return {
       texto,
-      resumo: `Todas as ${itensNumerados.length} aulas numeradas (Aula 1 a Aula ${itensNumerados.length}) distribuídas em ${semanasEstruturadas.length} semanas.`,
+      resumo: `${itens.length} ${unidade} (${opcaoAtiva?.label || colunaEfetiva}) distribuídos em ${semanasEstruturadas.length} semanas.`,
     };
   }
 
@@ -665,7 +712,9 @@ export async function gerarSugestaoGuiaCompleto(
       : Promise.resolve(null),
     precisaCronograma
       ? obterAulasParaCronograma(data)
-      : Promise.resolve<AulaCurriculoItem[]>([]),
+      : Promise.resolve<{ aulas: AulaCurriculoItem[]; provaPaulista?: ResumoProvaPaulista }>({
+          aulas: [],
+        }),
     devePreencher(opcoes.secoes.metodologia, data.metodologiaAtiva)
       ? sugerirMetodologias(opcoes.quantidadeMetodologias, data.metodologiaAtiva)
       : Promise.resolve(null),
@@ -758,10 +807,15 @@ export async function gerarSugestaoGuiaCompleto(
   // 5. Cronograma
   if (opcoes.secoes.cronograma) {
     if (devePreencher(opcoes.secoes.cronograma, data.cronograma)) {
+      const dadosParaCronograma: LessonPlanState = {
+        ...data,
+        ...camposAtualizados,
+      };
       const cronoResult = sugerirCronograma(
-        data,
-        aulasCronograma,
-        opcoes.colunaCronograma
+        dadosParaCronograma,
+        aulasCronograma.aulas,
+        opcoes.colunaCronograma,
+        aulasCronograma.provaPaulista
       );
       camposAtualizados.cronograma = cronoResult.texto;
       relatorio.push({

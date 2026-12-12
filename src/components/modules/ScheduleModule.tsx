@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { CalendarRange, CalendarSync, Sparkles, WandSparkles, RotateCcw, CheckCircle2, X, Plus, Trash2, GripVertical, AlertTriangle } from "lucide-react";
 import { LessonPlanState } from "../../types/lessonPlan";
 import {
@@ -12,11 +12,20 @@ import {
   AulaCurriculoItem,
   ResumoProvaPaulista,
 } from "../../services/curriculumService";
-import { ColunaCurriculoOpcao } from "../../services/geminiScheduleService";
-import { obterTodasUrlsCurriculoConfiguradas } from "../../services/configLinksService";
+import {
+  ColunaCurriculoOpcao,
+  GRUPOS_OPCOES_CRONOGRAMA,
+  distribuirItensNasSemanas,
+  escolherMelhorOpcaoDisponivel,
+  montarCartaoRetomadaSecao2,
+  resolverOpcoesConteudoCronograma,
+} from "../../services/scheduleContentService";
+import {
+  obterTodasUrlsCurriculoConfiguradas,
+  obterUrlCurriculoPorSegmento,
+} from "../../services/configLinksService";
+import { extrairSegmentoEscolar } from "../../services/googleSheetsService";
 import { GeminiScheduleAssistant } from "../common/GeminiScheduleAssistant";
-
-const STORAGE_CURRICULO_URL_KEY = "planejador_url_planilha_curriculo";
 
 interface SemanaRascunho extends SemanaCronogramaInfo {
   atividades: string;
@@ -48,7 +57,8 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
 }) => {
   const [aulasCurriculo, setAulasCurriculo] = useState<AulaCurriculoItem[]>([]);
   const [resumoProvaPaulista, setResumoProvaPaulista] = useState<ResumoProvaPaulista | null>(null);
-  const [colunaEscolhida, setColunaEscolhida] = useState<ColunaCurriculoOpcao>("conteudo");
+  const [colunaEscolhida, setColunaEscolhida] = useState<ColunaCurriculoOpcao>("tituloConteudo");
+  const [incluirRetomadaSecao2, setIncluirRetomadaSecao2] = useState<boolean>(false);
   const [modoCronograma, setModoCronograma] = useState<"manual" | "ia">("manual");
   const [rascunhoSemanas, setRascunhoSemanas] = useState<SemanaRascunho[]>([]);
   const [mensagemRascunho, setMensagemRascunho] = useState("");
@@ -60,11 +70,12 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   const anoAtivo = data.anoEscolar || (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
   const bimestreAtivo = data.bimestre || "";
 
-  // Carrega as aulas da aba de Escopo correspondente (e a matriz da Prova Paulista, somente se a disciplina possuir)
+  // Carrega as aulas da aba de Escopo correspondente (selecionando automaticamente EF ou EM)
   useEffect(() => {
     let ativo = true;
     const carregarAulas = async () => {
-      const urlCurriculo = localStorage.getItem(STORAGE_CURRICULO_URL_KEY) || "";
+      const segAtivo = extrairSegmentoEscolar(anoAtivo);
+      const urlCurriculo = obterUrlCurriculoPorSegmento(segAtivo);
       if (!urlCurriculo || !data.componenteCurricular.trim()) {
         setAulasCurriculo([]);
         setResumoProvaPaulista(null);
@@ -77,7 +88,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
           bimestreAtivo,
           urlCurriculo,
           data.componenteCurricular,
-          { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas() }
+          { urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(segAtivo) }
         );
         if (ativo) {
           setAulasCurriculo(resultado.aulas);
@@ -123,15 +134,50 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     data.turmas || []
   );
 
-  const obterTextoAula = (aula: AulaCurriculoItem): string => {
-    switch (colunaEscolhida) {
-      case "aprendizagemEssencial": return aula.aprendizagemEssencial;
-      case "habilidades": return aula.habilidades;
-      case "objetivos": return aula.objetivos;
-      case "descritorSaresp": return aula.descritorSaresp;
-      default: return aula.conteudo;
+  // Opções enriquecidas do seletor (Escopo + Prova Paulista/ENEM + Blocos AE + Seção 3)
+  const opcoesConteudo = useMemo(
+    () =>
+      resolverOpcoesConteudoCronograma({
+        aulasCurriculo,
+        provaPaulista: resumoProvaPaulista,
+        anoEscolar: anoAtivo,
+        objetosConhecimento: data.objetosConhecimento,
+        aprendizagensNaoConsolidadas: data.aprendizagensNaoConsolidadas,
+      }),
+    [
+      aulasCurriculo,
+      resumoProvaPaulista,
+      anoAtivo,
+      data.objetosConhecimento,
+      data.aprendizagensNaoConsolidadas,
+    ]
+  );
+
+  const opcoesDisponiveis = useMemo(
+    () => opcoesConteudo.filter((op) => op.disponivel),
+    [opcoesConteudo]
+  );
+
+  // Fallback seguro quando troca disciplina/ano/bimestre e a opção atual não tem dados
+  useEffect(() => {
+    if (opcoesDisponiveis.length === 0) return;
+    const melhor = escolherMelhorOpcaoDisponivel(opcoesConteudo, colunaEscolhida);
+    if (melhor !== colunaEscolhida) {
+      setColunaEscolhida(melhor);
     }
-  };
+  }, [opcoesConteudo, opcoesDisponiveis.length, colunaEscolhida]);
+
+  const opcaoAtiva = useMemo(
+    () => opcoesConteudo.find((op) => op.id === colunaEscolhida) || opcoesConteudo[0],
+    [opcoesConteudo, colunaEscolhida]
+  );
+
+  const itensAtivos = opcaoAtiva?.itens || [];
+
+  const cartaoRetomadaSecao2 = useMemo(
+    () => montarCartaoRetomadaSecao2(data.aprendizagensNaoConsolidadas),
+    [data.aprendizagensNaoConsolidadas]
+  );
 
   const obterCartoes = (atividades: string): string[] => atividades
     .split("\n")
@@ -229,41 +275,22 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
     semanasEstruturadas.length,
   ]);
 
-  const formatarCartaoAula = (aula: AulaCurriculoItem): string => {
-    const texto = obterTextoAula(aula).trim();
-    if (!texto) return "";
-    return /^Aula\s+\d+\s*:/i.test(texto) ? texto : `Aula ${aula.aula}: ${texto}`;
-  };
-
   const distribuirConteudos = () => {
     if (semanasEstruturadas.length === 0) {
       setMensagemRascunho("Informe as datas de início e fim do bimestre na Identificação para montar as semanas.");
       return;
     }
 
-    const itens = aulasCurriculo
-      .map((aula) => formatarCartaoAula(aula))
-      .filter(Boolean);
-    if (itens.length === 0) {
-      setMensagemRascunho("Não há itens preenchidos nessa coluna. Adicione atividades manualmente nas semanas abertas.");
+    if (itensAtivos.length === 0) {
+      setMensagemRascunho("Não há itens preenchidos nessa opção. Escolha outra opção disponível ou adicione atividades manualmente.");
       return;
     }
 
-    const pesos = semanasEstruturadas.map((semana) => semana.aulasPrevistas);
-    const pesoTotal = pesos.reduce((total, peso) => total + peso, 0);
-    const pesosDistribuicao = pesoTotal > 0 ? pesos : pesos.map(() => 1);
-    const capacidadeTotal = pesosDistribuicao.reduce((total, peso) => total + peso, 0);
-    const itensPorSemana = semanasEstruturadas.map(() => [] as string[]);
-    let acumulado = 0;
-    const limites = pesosDistribuicao.map((peso) => {
-      acumulado += peso;
-      return acumulado;
-    });
-
-    itens.forEach((item, index) => {
-      const ponto = ((index + 0.5) / itens.length) * capacidadeTotal;
-      const indiceSemana = limites.findIndex((limite) => ponto < limite);
-      itensPorSemana[Math.max(indiceSemana, 0)].push(item);
+    const usarRetomada = incluirRetomadaSecao2 && Boolean(cartaoRetomadaSecao2);
+    const itensPorSemana = distribuirItensNasSemanas(itensAtivos, semanasEstruturadas, {
+      cartaoInicialSemana1: usarRetomada ? cartaoRetomadaSecao2 : undefined,
+      alinharBlocosAoInicio:
+        colunaEscolhida === "blocosAE" || colunaEscolhida === "objetosSecao3",
     });
 
     setRascunhoSemanas(semanasEstruturadas.map((semana, index) => ({
@@ -274,7 +301,14 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
       itemSelecionado: "",
       atividadeManual: "",
     })));
-    setMensagemRascunho(`${itens.length} aulas distribuídas em ${semanasEstruturadas.length} semanas. Revise e edite antes de aplicar.`);
+    const unidade =
+      itensAtivos.length === 1
+        ? opcaoAtiva?.unidadeSingular || "item"
+        : opcaoAtiva?.unidadePlural || "itens";
+    const sufixoRetomada = usarRetomada ? " + retomada da Seção 2 na 1ª semana" : "";
+    setMensagemRascunho(
+      `${itensAtivos.length} ${unidade} (${opcaoAtiva?.label || colunaEscolhida}) distribuídos em ${semanasEstruturadas.length} semanas${sufixoRetomada}. Revise e edite antes de aplicar.`
+    );
   };
 
   const atualizarItemSelecionado = (indice: number, itemSelecionado: string) => {
@@ -332,8 +366,8 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
   const adicionarItemNaSemana = (indice: number) => {
     const semana = rascunhoSemanas[indice];
     if (!semana || semana.itemSelecionado === "") return;
-    const aula = aulasCurriculo[Number(semana.itemSelecionado)];
-    const item = aula ? formatarCartaoAula(aula) : "";
+    const itemSelecionado = itensAtivos[Number(semana.itemSelecionado)];
+    const item = itemSelecionado?.texto || "";
     if (!item) return;
 
     if (textoContemItem(semana.atividades, item)) {
@@ -510,7 +544,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
             <button
               type="button"
               onClick={distribuirConteudos}
-              disabled={semanasEstruturadas.length === 0 || aulasCurriculo.length === 0}
+              disabled={semanasEstruturadas.length === 0 || itensAtivos.length === 0}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 text-white text-xs font-semibold rounded-md"
             >
               <WandSparkles className="w-4 h-4" />
@@ -525,26 +559,65 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
           </p>
         )}
 
-        {aulasCurriculo.length > 0 && (
-          <div className="px-4 py-3 bg-white border-b border-slate-100 flex flex-wrap items-center gap-3">
-            <label htmlFor="coluna-cronograma-manual" className="text-xs font-semibold text-slate-700">
-              Conteúdo a distribuir
-            </label>
-            <select
-              id="coluna-cronograma-manual"
-              value={colunaEscolhida}
-              onChange={(event) => setColunaEscolhida(event.target.value as ColunaCurriculoOpcao)}
-              className="max-w-full px-3 py-1.5 border border-slate-300 rounded-md bg-white text-xs text-slate-800"
-            >
-              <option value="conteudo">Conteúdo da aula</option>
-              <option value="aprendizagemEssencial">Aprendizagem essencial</option>
-              <option value="habilidades">Habilidades</option>
-              <option value="objetivos">Objetivos de aprendizagem</option>
-              <option value="descritorSaresp">Descritor SARESP</option>
-            </select>
-            <span className="text-[11px] text-slate-500">
-              {semanasEstruturadas.length} semanas letivas no período
-            </span>
+        {(aulasCurriculo.length > 0 || opcoesDisponiveis.length > 0) && (
+          <div className="px-4 py-3 bg-white border-b border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <label htmlFor="coluna-cronograma-manual" className="text-xs font-semibold text-slate-700">
+                Conteúdo a distribuir
+              </label>
+              <select
+                id="coluna-cronograma-manual"
+                value={colunaEscolhida}
+                onChange={(event) => setColunaEscolhida(event.target.value as ColunaCurriculoOpcao)}
+                className="max-w-full min-w-[260px] px-3 py-1.5 border border-slate-300 rounded-md bg-white text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                {GRUPOS_OPCOES_CRONOGRAMA.map((grupo) => {
+                  const opcoesGrupo = opcoesConteudo.filter((op) => op.grupo === grupo.id);
+                  if (opcoesGrupo.length === 0) return null;
+                  return (
+                    <optgroup key={grupo.id} label={grupo.label}>
+                      {opcoesGrupo.map((op) => (
+                        <option key={op.id} value={op.id} disabled={!op.disponivel}>
+                          {op.disponivel ? op.label : `${op.label} (sem dados)`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
+              </select>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <span>
+                  <strong className="text-slate-700">{itensAtivos.length}</strong>{" "}
+                  {itensAtivos.length === 1
+                    ? opcaoAtiva?.unidadeSingular || "item"
+                    : opcaoAtiva?.unidadePlural || "itens"}{" "}
+                  · {semanasEstruturadas.length} semanas letivas
+                  {semanasEstruturadas.length > 0 && itensAtivos.length > 0
+                    ? ` (~${(itensAtivos.length / semanasEstruturadas.length).toFixed(1).replace(".0", "")}/sem)`
+                    : ""}
+                </span>
+                {resumoProvaPaulista && resumoProvaPaulista.totalAEsVinculadas > 0 && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 font-semibold text-[10px]">
+                    Prova Paulista vinculada ({resumoProvaPaulista.totalQuestoesProva} questões)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {cartaoRetomadaSecao2 && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={incluirRetomadaSecao2}
+                  onChange={(event) => setIncluirRetomadaSecao2(event.target.checked)}
+                  className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  Incluir cartão de retomada/diagnóstico (Seção 2) na 1ª semana
+                </span>
+              </label>
+            )}
           </div>
         )}
 
@@ -670,7 +743,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
                       </div>
 
                       <footer className="p-2 border-t border-slate-200 bg-white rounded-b-lg space-y-2">
-                        {aulasCurriculo.length > 0 && (
+                        {itensAtivos.length > 0 && (
                           <div className="flex gap-1.5">
                             <select
                               value={semana.itemSelecionado}
@@ -678,15 +751,12 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
                               aria-label={`Selecionar conteúdo para ${semana.rotulo}`}
                               className="min-w-0 flex-1 px-2 py-1.5 border border-slate-200 rounded bg-white text-[10px] text-slate-600"
                             >
-                              <option value="">Conteúdo da planilha...</option>
-                              {aulasCurriculo.map((aula, aulaIndice) => {
-                                const texto = obterTextoAula(aula).trim();
-                                return texto ? (
-                                  <option key={`${aula.id}-${aulaIndice}`} value={aulaIndice}>
-                                    Aula {aula.aula}: {texto}
-                                  </option>
-                                ) : null;
-                              })}
+                              <option value="">Conteúdo disponível...</option>
+                              {itensAtivos.map((itemOpcao, itemIndice) => (
+                                <option key={`${itemOpcao.id}-${itemIndice}`} value={itemIndice}>
+                                  {itemOpcao.texto}
+                                </option>
+                              ))}
                             </select>
                             <button
                               type="button"
@@ -734,7 +804,7 @@ export const ScheduleModule: React.FC<ScheduleModuleProps> = ({
               <button
                 type="button"
                 onClick={distribuirConteudos}
-                disabled={aulasCurriculo.length === 0}
+                disabled={itensAtivos.length === 0}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold rounded-md"
               >
                 <RotateCcw className="w-3.5 h-3.5" />

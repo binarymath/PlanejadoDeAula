@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Check } from "lucide-react";
+import { Check, Sparkles } from "lucide-react";
 import { LessonPlanState } from "../../types/lessonPlan";
 import { AssessmentAssistant } from "../common/AssessmentAssistant";
 import { obterGeminiApiKey } from "../../services/geminiScheduleService";
@@ -22,23 +22,34 @@ export const AssessmentModule: React.FC<AssessmentModuleProps> = ({ data }) => {
       window.removeEventListener("focus", atualizar);
     };
   }, []);
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho do Módulo */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold text-slate-800">
-            Sugestão de Avaliação (Retomada Diagnóstica)
-          </h2>
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-sky-50 text-sky-600 rounded-lg border border-sky-100">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-800">
+                9. Sugestão de Avaliação
+              </h2>
+              <p className="text-xs text-slate-500">
+                Escolha o foco da prova: <strong>Preparação para Prova Paulista</strong>,{" "}
+                <strong>Objetos de Conhecimento do bimestre</strong> ou{" "}
+                <strong>Diagnóstico para Retomada</strong> (bimestre ou ano anterior).
+              </p>
+            </div>
+          </div>
 
           {/* Status da IA */}
           <div className="flex items-center gap-2">
             {apiKey ? (
               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-sky-50 border border-sky-200 text-sky-800 rounded-lg text-xs font-semibold shadow-2xs">
                 <Check className="w-4 h-4 stroke-[3] text-sky-600" />
-                <span>Sincronizado ✔</span>
-                <span className="text-slate-300">|</span>
-                <span className="text-sky-700 font-normal">IA Pronta</span>
+                <span>IA Pronta</span>
               </div>
             ) : (
               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg text-xs font-medium">
@@ -47,13 +58,9 @@ export const AssessmentModule: React.FC<AssessmentModuleProps> = ({ data }) => {
             )}
           </div>
         </div>
-
-        <p className="text-xs text-slate-500 leading-relaxed">
-          Gera uma avaliação estruturada com <strong>10 questões em dificuldade gradual</strong> (do nível de apoio inicial até o domínio avançado) baseada nas <em>Aprendizagens Essenciais não consolidadas</em> detectadas.
-        </p>
       </div>
 
-      {/* Assistente de Geração e Gerenciamento da Avaliação */}
+      {/* Assistente de Formação e Gerenciamento da Avaliação */}
       <AssessmentAssistant data={data} />
     </div>
   );

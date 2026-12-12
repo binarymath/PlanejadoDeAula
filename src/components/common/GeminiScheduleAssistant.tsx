@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import {
   ColunaCurriculoOpcao,
-  COLUNAS_CURRICULO_DISPONIVEIS,
   ChatMensagem,
   MarcoAvaliacaoConfig,
   TipoAvaliacaoOficial,
@@ -23,6 +22,10 @@ import {
   obterGeminiApiKey,
   conversarComGeminiCronograma,
 } from "../../services/geminiScheduleService";
+import {
+  GRUPOS_OPCOES_CRONOGRAMA,
+  resolverOpcoesConteudoCronograma,
+} from "../../services/scheduleContentService";
 import { AulaCurriculoItem, ResumoProvaPaulista } from "../../services/curriculumService";
 import { SemanaCronogramaInfo } from "../../utils/scheduleHelper";
 import { LessonPlanState } from "../../types/lessonPlan";
@@ -74,11 +77,40 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
     };
   }, []);
 
+  // Opções enriquecidas com contagem real de disponibilidade (Escopo + Prova Paulista/ENEM + Seção 3)
+  const opcoesConteudo = useMemo(
+    () =>
+      resolverOpcoesConteudoCronograma({
+        aulasCurriculo,
+        provaPaulista,
+        anoEscolar: plano.anoEscolar,
+        objetosConhecimento: plano.objetosConhecimento,
+        aprendizagensNaoConsolidadas: plano.aprendizagensNaoConsolidadas,
+      }),
+    [
+      aulasCurriculo,
+      provaPaulista,
+      plano.anoEscolar,
+      plano.objetosConhecimento,
+      plano.aprendizagensNaoConsolidadas,
+    ]
+  );
+
+  const opcaoAtiva = useMemo(
+    () => opcoesConteudo.find((o) => o.id === colunaEscolhida) || opcoesConteudo[0],
+    [opcoesConteudo, colunaEscolhida]
+  );
+
+  const temConteudoParaDistribuir = useMemo(
+    () => opcoesConteudo.some((o) => o.disponivel),
+    [opcoesConteudo]
+  );
+
   // Cálculo do ritmo sugerido até a semana da avaliação
   const resumoRitmo = useMemo(() => {
     if (!marcoAvaliacao.ativo || semanas.length === 0) return null;
     const semanasAteProva = Math.max(1, marcoAvaliacao.indiceSemanaLimite);
-    const totalAulas = aulasCurriculo.length;
+    const totalAulas = opcaoAtiva?.quantidade || aulasCurriculo.length;
     const mediaPorSemana =
       totalAulas > 0 ? Math.ceil(totalAulas / semanasAteProva) : 0;
     const semanasPosProva = Math.max(
@@ -93,7 +125,7 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
       semanasPosProva,
       semanaAlvo: semanas[marcoAvaliacao.indiceSemanaLimite],
     };
-  }, [marcoAvaliacao, semanas, aulasCurriculo.length]);
+  }, [marcoAvaliacao, semanas, aulasCurriculo.length, opcaoAtiva]);
 
   // Enviar mensagem para o Gemini
   const handleEnviarMensagem = async (textoPersonalizado?: string) => {
@@ -175,20 +207,22 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
 
   // Sugestão automática considerando o fechamento do conteúdo até a Prova Paulista / SARESP
   const handleSugerirCronogramaCompleto = () => {
-    const colunaConfig = COLUNAS_CURRICULO_DISPONIVEIS.find(
-      (c) => c.id === colunaEscolhida
-    );
-    const nomeColuna = colunaConfig?.label || colunaEscolhida;
+    const nomeColuna = opcaoAtiva?.label || colunaEscolhida;
+    const totalItens = opcaoAtiva?.quantidade || aulasCurriculo.length;
+    const unidade =
+      totalItens === 1
+        ? opcaoAtiva?.unidadeSingular || "item"
+        : opcaoAtiva?.unidadePlural || "itens";
 
     if (marcoAvaliacao.ativo && resumoRitmo?.semanaAlvo) {
-      const prompt = `Elabore o cronograma completo distribuindo todas as ${aulasCurriculo.length} aulas da coluna "${nomeColuna}" de modo que 100% do conteúdo seja concluído até a semana de ${resumoRitmo.semanaAlvo.rotulo} (data da ${marcoAvaliacao.tipoAvaliacao})${
+      const prompt = `Elabore o cronograma completo distribuindo todos os ${totalItens} ${unidade} da opção "${nomeColuna}" de modo que 100% do conteúdo seja concluído até a semana de ${resumoRitmo.semanaAlvo.rotulo} (data da ${marcoAvaliacao.tipoAvaliacao})${
         marcoAvaliacao.incluirRevisaoVespera
           ? ", incluindo revisão geral dos descritores na véspera da avaliação"
           : ""
       }, e reserve as semanas posteriores para devolutiva, recuperação contínua e fechamento bimestral.`;
       handleEnviarMensagem(prompt);
     } else {
-      const prompt = `Por favor, elabore uma sugestão de cronograma distribuindo todas as aulas da coluna "${nomeColuna}" da planilha ao longo das semanas de aula do bimestre, considerando feriados e prevendo momentos para avaliações e nivelamento.`;
+      const prompt = `Por favor, elabore uma sugestão de cronograma distribuindo todos os ${totalItens} ${unidade} da opção "${nomeColuna}" ao longo das semanas de aula do bimestre, considerando feriados e prevendo momentos para avaliações e nivelamento.`;
       handleEnviarMensagem(prompt);
     }
   };
@@ -383,42 +417,77 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
         </div>
       )}
 
-      {/* Seletor da Coluna da Planilha de Objetos de Conhecimento */}
-      {aulasCurriculo.length > 0 ? (
-        <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
-            <Columns className="w-4 h-4 text-sky-600" />
-            <span>
-              Escolha a coluna da planilha de Objetos de Conhecimento para o cronograma:
-            </span>
+      {/* Seletor da Opção de Conteúdo (Escopo + Prova Paulista/ENEM + Seção 3) */}
+      {temConteudoParaDistribuir ? (
+        <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+            <div className="flex items-center gap-2">
+              <Columns className="w-4 h-4 text-sky-600" />
+              <span>
+                Escolha o conteúdo a distribuir no cronograma:
+              </span>
+            </div>
+            {provaPaulista && provaPaulista.totalAEsVinculadas > 0 && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700">
+                Prova Paulista vinculada ({provaPaulista.totalQuestoesProva} questões)
+              </span>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1">
-            {COLUNAS_CURRICULO_DISPONIVEIS.map((col) => {
-              const isSelected = colunaEscolhida === col.id;
+          <div className="space-y-3 pt-1">
+            {GRUPOS_OPCOES_CRONOGRAMA.map((grupo) => {
+              const opcoesGrupo = opcoesConteudo.filter((o) => o.grupo === grupo.id);
+              if (opcoesGrupo.length === 0) return null;
               return (
-                <button
-                  key={col.id}
-                  type="button"
-                  onClick={() => onColunaChange(col.id)}
-                  className={`text-left p-2.5 rounded-lg border text-xs transition-all ${
-                    isSelected
-                      ? "bg-sky-50 border-sky-500 ring-1 ring-sky-500 text-sky-950 font-semibold"
-                      : "bg-slate-50/70 border-slate-200 text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span>{col.label}</span>
-                    {isSelected && (
-                      <span className="text-[10px] bg-sky-600 text-white px-1.5 py-0.2 rounded font-bold">
-                        Ativa
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[10px] text-slate-400 font-normal mt-0.5 line-clamp-1">
-                    {col.descricao}
+                <div key={grupo.id} className="space-y-1.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {grupo.label}
                   </p>
-                </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {opcoesGrupo.map((col) => {
+                      const isSelected = colunaEscolhida === col.id;
+                      const unidade =
+                        col.quantidade === 1 ? col.unidadeSingular : col.unidadePlural;
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          disabled={!col.disponivel}
+                          onClick={() => onColunaChange(col.id)}
+                          className={`text-left p-2.5 rounded-lg border text-xs transition-all ${
+                            !col.disponivel
+                              ? "bg-slate-50/40 border-slate-100 text-slate-400 opacity-60 cursor-not-allowed"
+                              : isSelected
+                                ? "bg-sky-50 border-sky-500 ring-1 ring-sky-500 text-sky-950 font-semibold"
+                                : "bg-slate-50/70 border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate">{col.label}</span>
+                            {isSelected ? (
+                              <span className="text-[10px] bg-sky-600 text-white px-1.5 py-0.2 rounded font-bold shrink-0">
+                                Ativa
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.2 rounded shrink-0 ${
+                                  col.disponivel
+                                    ? "bg-white border border-slate-200 text-slate-500 font-medium"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                {col.disponivel ? `${col.quantidade} ${unidade}` : "sem dados"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-400 font-normal mt-0.5 line-clamp-1">
+                            {col.descricao}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -426,7 +495,11 @@ export const GeminiScheduleAssistant: React.FC<GeminiScheduleAssistantProps> = (
           {/* Botão de Sugestão com 1 Clique */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 mt-2">
             <span className="text-[11px] text-slate-500">
-              {aulasCurriculo.length} aulas cadastradas • {semanas.length} semanas letivas
+              {opcaoAtiva?.quantidade || aulasCurriculo.length}{" "}
+              {(opcaoAtiva?.quantidade || aulasCurriculo.length) === 1
+                ? opcaoAtiva?.unidadeSingular || "item"
+                : opcaoAtiva?.unidadePlural || "itens"}{" "}
+              • {semanas.length} semanas letivas
               {marcoAvaliacao.ativo && resumoRitmo?.semanaAlvo
                 ? ` • Fechamento até ${resumoRitmo.semanaAlvo.rotulo} (${marcoAvaliacao.tipoAvaliacao})`
                 : ""}

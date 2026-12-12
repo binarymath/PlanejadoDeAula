@@ -363,13 +363,13 @@ export const MethodologyModule: React.FC<MethodologyModuleProps> = ({
             </div>
 
             {/* Lista Agrupada por Modalidade Recomendada (A quem se destina) */}
-            <div className="max-h-96 overflow-y-auto space-y-4 pr-1">
+            <div className="space-y-4">
               {Object.keys(itensAgrupadosPorModalidade).map((modalidadeNome) => {
                 const itensDoGrupo = itensAgrupadosPorModalidade[modalidadeNome];
                 return (
                   <div key={modalidadeNome} className="space-y-2">
                     {/* Cabeçalho do Grupo de Modalidade */}
-                    <div className="flex items-center gap-2 px-3 py-1.5 bg-sky-100/70 rounded-md border border-sky-200 sticky top-0 z-10 backdrop-blur-xs">
+                    <div className="flex items-center gap-2 px-3 py-1.5 bg-sky-100/70 rounded-md border border-sky-200">
                       {getModalidadeIcon(modalidadeNome)}
                       <span className="text-xs font-bold text-slate-800">
                         A quem se destina: {modalidadeNome}

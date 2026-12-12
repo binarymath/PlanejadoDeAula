@@ -17,7 +17,7 @@ import {
   RotateCcw,
   Menu,
   X,
-  FileJson,
+  HardDrive,
   Sparkles,
   Key,
   BookOpenCheck,
@@ -207,14 +207,14 @@ export const App: React.FC = () => {
                 <span className="hidden sm:inline">API Gemini</span>
               </button>
 
-              {/* Botão discreto para configurar links de planilhas via JSON */}
+              {/* Botão discreto para backup e restauração do sistema */}
               <button
                 type="button"
                 onClick={() => setShowConfigLinksModal(true)}
-                title="Configuração de links das planilhas (.JSON)"
+                title="Backup e restauração do sistema"
                 className="p-2 border border-slate-300 hover:border-sky-500 hover:bg-sky-50 text-slate-700 hover:text-sky-700 rounded-lg transition-colors flex items-center justify-center shadow-xs"
               >
-                <FileJson className="w-4 h-4" />
+                <HardDrive className="w-4 h-4" />
               </button>
 
               {/* Botão para limpar campos / novo planejamento em branco */}
@@ -262,7 +262,7 @@ export const App: React.FC = () => {
 
           {/* Sidebar Encostada no Lado Esquerdo */}
           <aside
-            className={`fixed md:sticky top-0 md:top-16 z-50 md:z-20 h-full md:h-[calc(100vh-4rem)] w-72 flex-shrink-0 bg-white border-r border-slate-200 flex flex-col transition-[width,transform] duration-300 ease-in-out ${
+            className={`fixed md:static top-0 z-50 md:z-20 h-full md:h-auto w-72 flex-shrink-0 bg-white border-r border-slate-200 flex flex-col transition-[width,transform] duration-300 ease-in-out ${
               sidebarOpen ? "translate-x-0" : "-translate-x-full"
             } ${
               sidebarVisible ? "md:w-80 md:translate-x-0" : "md:w-0 md:-translate-x-full md:overflow-hidden md:border-r-0"
@@ -294,7 +294,7 @@ export const App: React.FC = () => {
           </div>
 
           {/* Lista de Seções com Numeração */}
-          <nav className="flex-1 overflow-y-auto p-2 space-y-1">
+          <nav className="flex-1 md:flex-none overflow-y-auto md:overflow-visible p-2 space-y-1">
             {tabs.map((tab, idx) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -345,7 +345,7 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Conteúdo Principal do Módulo */}
-        <main className={`flex-1 min-w-0 overflow-y-auto ${activeTab === "cronograma" && !sidebarVisible ? "p-0" : "p-4 sm:p-6 lg:p-8"}`}>
+        <main className={`flex-1 min-w-0 ${activeTab === "cronograma" && !sidebarVisible ? "p-0" : "p-4 sm:p-6 lg:p-8"}`}>
           {/* Barra Mobile para Abrir Sidebar e Ver Seção Atual */}
           <div className="md:hidden flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200 mb-4 shadow-2xs">
             <button

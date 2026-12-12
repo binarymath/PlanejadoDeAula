@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   AlertTriangle,
   Sparkles,
@@ -22,7 +22,10 @@ import {
   DescritorHabilidade,
   getSheetNames,
   extrairNivelEscolar,
-  extrairLetraTurma,
+  extrairSegmentoEscolar,
+  formatarRotuloNivelEscolar,
+  formatarNomeSalaDaAba,
+  ehAbaCurriculoOuProvaPaulista,
   obterSufixoBimestreRecuperacao,
   obterTurmaHistoricaAlvo,
   InfoTurmaHistorica,
@@ -31,12 +34,14 @@ import {
   formatarPorcentagem2Casas,
   extrairValorPorcentagem,
   padronizarNomeTurma,
-  normalizarGoogleSheetsXlsxUrl,
+  SegmentoEscolar,
+  ehDisciplinaCienciasNaturezaEM,
 } from "../../services/googleSheetsService";
-import { STORAGE_KEYS } from "../../services/configLinksService";
+import {
+  STORAGE_KEYS,
+  obterUrlsDiagnosticoPorSegmento,
+} from "../../services/configLinksService";
 import { Link, CheckCircle2 } from "lucide-react";
-
-const STORAGE_DIAGNOSTIC_URL_KEY = "planejador_url_planilha_diagnostico";
 
 interface DiagnosticModuleProps {
   data: LessonPlanState;
@@ -49,23 +54,37 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
 }) => {
   const bimesterTitles = getBimesterTitles(data.bimestre);
 
-  // 1. Planilha do Ano Atual / Vigente
-  const [urlPlanilha, setUrlPlanilha] = useState<string>(() => {
-    return localStorage.getItem(STORAGE_DIAGNOSTIC_URL_KEY) || "";
-  });
-  const [planilhaConectada, setPlanilhaConectada] = useState<boolean>(false);
-  const [conectandoPlanilha, setConectandoPlanilha] = useState<boolean>(false);
+  // 1. Planilhas do Ensino Fundamental (6º ao 9º Ano) — Ano Atual e Ano Anterior
+  const [urlPlanilhaEF, setUrlPlanilhaEF] = useState<string>(
+    () => obterUrlsDiagnosticoPorSegmento("ef").urlAtual
+  );
+  const [planilhaConectadaEF, setPlanilhaConectadaEF] = useState<boolean>(false);
+  const [conectandoPlanilhaEF, setConectandoPlanilhaEF] = useState<boolean>(false);
+  const [todasAbasEF, setTodasAbasEF] = useState<string[]>([]);
 
-  // 2. Planilha do Ano Anterior / Histórico (para comparação e coorte)
-  const [urlPlanilhaAnterior, setUrlPlanilhaAnterior] = useState<string>(() => {
-    return localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR) || "";
-  });
-  const [planilhaAnteriorConectada, setPlanilhaAnteriorConectada] = useState<boolean>(false);
-  const [conectandoPlanilhaAnterior, setConectandoPlanilhaAnterior] = useState<boolean>(false);
-  const [todasAbasAnterior, setTodasAbasAnterior] = useState<string[]>([]);
+  const [urlPlanilhaAnteriorEF, setUrlPlanilhaAnteriorEF] = useState<string>(
+    () => obterUrlsDiagnosticoPorSegmento("ef").urlAnterior
+  );
+  const [planilhaAnteriorConectadaEF, setPlanilhaAnteriorConectadaEF] = useState<boolean>(false);
+  const [conectandoPlanilhaAnteriorEF, setConectandoPlanilhaAnteriorEF] = useState<boolean>(false);
+  const [todasAbasAnteriorEF, setTodasAbasAnteriorEF] = useState<string[]>([]);
 
-  // Estados de controle das abas da planilha
-  const [todasAbas, setTodasAbas] = useState<string[]>([]);
+  // 2. Planilhas do Ensino Médio (1ª à 3ª Série) — Ano Atual e Ano Anterior
+  const [urlPlanilhaEM, setUrlPlanilhaEM] = useState<string>(
+    () => obterUrlsDiagnosticoPorSegmento("em").urlAtual
+  );
+  const [planilhaConectadaEM, setPlanilhaConectadaEM] = useState<boolean>(false);
+  const [conectandoPlanilhaEM, setConectandoPlanilhaEM] = useState<boolean>(false);
+  const [todasAbasEM, setTodasAbasEM] = useState<string[]>([]);
+
+  const [urlPlanilhaAnteriorEM, setUrlPlanilhaAnteriorEM] = useState<string>(
+    () => obterUrlsDiagnosticoPorSegmento("em").urlAnterior
+  );
+  const [planilhaAnteriorConectadaEM, setPlanilhaAnteriorConectadaEM] = useState<boolean>(false);
+  const [conectandoPlanilhaAnteriorEM, setConectandoPlanilhaAnteriorEM] = useState<boolean>(false);
+  const [todasAbasAnteriorEM, setTodasAbasAnteriorEM] = useState<string[]>([]);
+
+  // Estados de controle das abas e descritores ativos
   const [abaSelecionada, setAbaSelecionada] = useState<string>("");
   const [descritores, setDescritores] = useState<DescritorHabilidade[]>([]);
   const [descritoresAnterior, setDescritoresAnterior] = useState<DescritorHabilidade[]>([]);
@@ -75,92 +94,287 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
   const [carregando, setCarregando] = useState<boolean>(false);
   const [erroMsg, setErroMsg] = useState<string>("");
   const [painelAberto, setPainelAberto] = useState<boolean>(true);
+  const [linksPlanilhasAbertos, setLinksPlanilhasAbertos] = useState<boolean>(false);
+  const [filtroAfinidadeCN, setFiltroAfinidadeCN] = useState<"todos" | "foco">("todos");
+  const [usandoFallback9AnoCN, setUsandoFallback9AnoCN] = useState<boolean>(false);
 
   // Estados para Prevenção Pedagógica Histórica do 6º Ano
   const [painelPrevencaoAberto, setPainelPrevencaoAberto] = useState<boolean>(false);
   const [habilidadesPrevencao, setHabilidadesPrevencao] = useState<DescritorHabilidade[]>([]);
   const [carregandoPrevencao, setCarregandoPrevencao] = useState<boolean>(false);
 
-  // Função para conectar e listar abas da planilha do ano atual
-  const handleConectarPlanilha = async (urlParaConectar?: string) => {
-    const url = (urlParaConectar ?? urlPlanilha).trim();
+  // Segmento escolar ativo detectado na Identificação ("ef" ou "em")
+  const segmentoAtivo = useMemo<SegmentoEscolar | null>(() => {
+    const primeiraTurmaBruta =
+      (data.turmas || []).find((t) => t.nome.trim().length > 0)?.nome || "";
+    return (
+      extrairSegmentoEscolar(data.anoEscolar) ||
+      extrairSegmentoEscolar(primeiraTurmaBruta)
+    );
+  }, [data.anoEscolar, data.turmas]);
+
+  // Conecta e salva a planilha diagnóstica (Atual ou Anterior) para EF ou EM
+  const conectarPlanilhaSegmento = async (
+    segmento: SegmentoEscolar,
+    tipo: "atual" | "anterior",
+    urlCustom?: string,
+    notificarGlobal = true
+  ) => {
+    const url = (
+      urlCustom ??
+      (segmento === "ef"
+        ? tipo === "atual"
+          ? urlPlanilhaEF
+          : urlPlanilhaAnteriorEF
+        : tipo === "atual"
+          ? urlPlanilhaEM
+          : urlPlanilhaAnteriorEM)
+    ).trim();
+
+    const chaveSegmento =
+      segmento === "ef"
+        ? tipo === "atual"
+          ? STORAGE_KEYS.DIAGNOSTICO_EF
+          : STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EF
+        : tipo === "atual"
+          ? STORAGE_KEYS.DIAGNOSTICO_EM
+          : STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EM;
+
+    const chaveLegada =
+      tipo === "atual" ? STORAGE_KEYS.DIAGNOSTICO : STORAGE_KEYS.DIAGNOSTICO_ANTERIOR;
+
+    const setConectando =
+      segmento === "ef"
+        ? tipo === "atual"
+          ? setConectandoPlanilhaEF
+          : setConectandoPlanilhaAnteriorEF
+        : tipo === "atual"
+          ? setConectandoPlanilhaEM
+          : setConectandoPlanilhaAnteriorEM;
+
+    const setConectada =
+      segmento === "ef"
+        ? tipo === "atual"
+          ? setPlanilhaConectadaEF
+          : setPlanilhaAnteriorConectadaEF
+        : tipo === "atual"
+          ? setPlanilhaConectadaEM
+          : setPlanilhaAnteriorConectadaEM;
+
+    const setAbas =
+      segmento === "ef"
+        ? tipo === "atual"
+          ? setTodasAbasEF
+          : setTodasAbasAnteriorEF
+        : tipo === "atual"
+          ? setTodasAbasEM
+          : setTodasAbasAnteriorEM;
+
     if (!url) {
-      setErroMsg("Por favor, cole o link da sua planilha do Google Sheets.");
-      setPlanilhaConectada(false);
-      setTodasAbas([]);
-      setAbaSelecionada("");
-      setDescritores([]);
+      setConectada(false);
+      setAbas([]);
+      localStorage.removeItem(chaveSegmento);
+      if ((localStorage.getItem(chaveLegada) || "").trim() === "") {
+        localStorage.removeItem(chaveLegada);
+      }
+      if (notificarGlobal) {
+        window.dispatchEvent(new Event("storage_links_updated"));
+      }
       return;
     }
 
     try {
-      setConectandoPlanilha(true);
+      setConectando(true);
       setErroMsg("");
+      if (segmento === segmentoAtivo || !segmentoAtivo) {
+        if (tipo === "atual") {
+          setDescritores([]);
+          setAbaSelecionada("");
+        } else {
+          setDescritoresAnterior([]);
+        }
+      }
       const abas = await getSheetNames(url);
       if (!abas || abas.length === 0) {
-        throw new Error("Nenhuma aba encontrada. Certifique-se de que a planilha está pública para leitura ('Qualquer pessoa com o link').");
+        throw new Error(
+          "Nenhuma aba encontrada. Certifique-se de que a planilha está pública para leitura ('Qualquer pessoa com o link')."
+        );
       }
-      setTodasAbas(abas);
-      setPlanilhaConectada(true);
-      localStorage.setItem(STORAGE_DIAGNOSTIC_URL_KEY, url);
+      setAbas(abas);
+      setConectada(true);
+      localStorage.setItem(chaveSegmento, url);
+      if (segmento === "ef") {
+        if (tipo === "atual") urlsCarregadasRef.current.efAtual = url;
+        else urlsCarregadasRef.current.efAnt = url;
+      } else {
+        if (tipo === "atual") urlsCarregadasRef.current.emAtual = url;
+        else urlsCarregadasRef.current.emAnt = url;
+      }
+      if (segmento === segmentoAtivo || (!segmentoAtivo && segmento === "ef")) {
+        localStorage.setItem(chaveLegada, url);
+      }
+      if (notificarGlobal) {
+        window.dispatchEvent(new Event("storage_links_updated"));
+      }
     } catch (err: any) {
-      console.error("Erro ao conectar à planilha:", err);
-      setErroMsg(err.message || "Falha ao carregar abas da planilha. Verifique as permissões de compartilhamento.");
-      setPlanilhaConectada(false);
-      setTodasAbas([]);
-      setAbaSelecionada("");
-      setDescritores([]);
+      console.error(`Erro ao conectar planilha (${segmento.toUpperCase()} - ${tipo}):`, err);
+      if (tipo === "atual") {
+        setErroMsg(
+          err.message ||
+            "Falha ao carregar abas da planilha. Verifique as permissões de compartilhamento."
+        );
+      }
+      setConectada(false);
+      setAbas([]);
     } finally {
-      setConectandoPlanilha(false);
+      setConectando(false);
     }
   };
 
-  // Função para conectar e listar abas da planilha do ano anterior
-  const handleConectarPlanilhaAnterior = async (urlParaConectar?: string) => {
-    const url = (urlParaConectar ?? urlPlanilhaAnterior).trim();
-    if (!url) {
-      setPlanilhaAnteriorConectada(false);
-      setTodasAbasAnterior([]);
-      localStorage.removeItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR);
-      return;
-    }
+  const urlsCarregadasRef = useRef({ efAtual: "", efAnt: "", emAtual: "", emAnt: "" });
 
-    try {
-      setConectandoPlanilhaAnterior(true);
-      const abas = await getSheetNames(url);
-      if (!abas || abas.length === 0) {
-        throw new Error("Nenhuma aba encontrada na planilha do ano anterior.");
-      }
-      setTodasAbasAnterior(abas);
-      setPlanilhaAnteriorConectada(true);
-      localStorage.setItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR, url);
-    } catch (err: any) {
-      console.warn("Falha ao conectar à planilha do ano anterior:", err);
-      setPlanilhaAnteriorConectada(false);
-      setTodasAbasAnterior([]);
-    } finally {
-      setConectandoPlanilhaAnterior(false);
-    }
-  };
-
-  // Se já havia URLs salvas anteriormente, tenta conectar ao carregar
+  // Carrega e conecta automaticamente todas as planilhas (EF e EM) já salvas ao abrir ou ao restaurar backup JSON
   useEffect(() => {
-    if (urlPlanilha.trim()) {
-      handleConectarPlanilha(urlPlanilha.trim());
-    }
-    if (urlPlanilhaAnterior.trim()) {
-      handleConectarPlanilhaAnterior(urlPlanilhaAnterior.trim());
-    }
+    const sincronizarLinksSalvos = () => {
+      const ef = obterUrlsDiagnosticoPorSegmento("ef");
+      const em = obterUrlsDiagnosticoPorSegmento("em");
+      const prev = urlsCarregadasRef.current;
+
+      if (ef.urlAtual !== prev.efAtual) {
+        prev.efAtual = ef.urlAtual;
+        setUrlPlanilhaEF(ef.urlAtual);
+        if (ef.urlAtual) conectarPlanilhaSegmento("ef", "atual", ef.urlAtual, false);
+        else {
+          setPlanilhaConectadaEF(false);
+          setTodasAbasEF([]);
+        }
+      }
+      if (ef.urlAnterior !== prev.efAnt) {
+        prev.efAnt = ef.urlAnterior;
+        setUrlPlanilhaAnteriorEF(ef.urlAnterior);
+        if (ef.urlAnterior) conectarPlanilhaSegmento("ef", "anterior", ef.urlAnterior, false);
+        else {
+          setPlanilhaAnteriorConectadaEF(false);
+          setTodasAbasAnteriorEF([]);
+        }
+      }
+      if (em.urlAtual !== prev.emAtual) {
+        prev.emAtual = em.urlAtual;
+        setUrlPlanilhaEM(em.urlAtual);
+        if (em.urlAtual) conectarPlanilhaSegmento("em", "atual", em.urlAtual, false);
+        else {
+          setPlanilhaConectadaEM(false);
+          setTodasAbasEM([]);
+        }
+      }
+      if (em.urlAnterior !== prev.emAnt) {
+        prev.emAnt = em.urlAnterior;
+        setUrlPlanilhaAnteriorEM(em.urlAnterior);
+        if (em.urlAnterior) conectarPlanilhaSegmento("em", "anterior", em.urlAnterior, false);
+        else {
+          setPlanilhaAnteriorConectadaEM(false);
+          setTodasAbasAnteriorEM([]);
+        }
+      }
+    };
+
+    sincronizarLinksSalvos();
+    window.addEventListener("storage", sincronizarLinksSalvos);
+    window.addEventListener("storage_links_updated", sincronizarLinksSalvos);
+    return () => {
+      window.removeEventListener("storage", sincronizarLinksSalvos);
+      window.removeEventListener("storage_links_updated", sincronizarLinksSalvos);
+    };
   }, []);
 
-  // Extrai nome compacto da sala a partir do nome da aba (ex: "7A-1B" -> "7A", "6A" -> "6A")
-  const formatarNomeSala = (aba: string) => {
-    const match = aba.match(/^(\d)\s*([A-Za-z])/);
-    if (match) return `${match[1]}${match[2].toUpperCase()}`;
-    return aba.replace(/[-–].*$/, "").trim().toUpperCase();
-  };
+  // Deriva automaticamente a planilha vigente e anterior conforme o segmento do plano (EF ou EM),
+  // com suporte a planilha unificada (quando a outra planilha já contém abas do segmento ativo)
+  const fonteAtiva = useMemo(() => {
+    const usarEM = segmentoAtivo === "em";
 
-  // 1. Identifica as turmas cadastradas na Seção de Identificação (ex: ["6A", "6B"])
+    const atualPrimaria = usarEM
+      ? { url: urlPlanilhaEM, conectada: planilhaConectadaEM, abas: todasAbasEM }
+      : { url: urlPlanilhaEF, conectada: planilhaConectadaEF, abas: todasAbasEF };
+    const atualSecundaria = usarEM
+      ? { url: urlPlanilhaEF, conectada: planilhaConectadaEF, abas: todasAbasEF }
+      : { url: urlPlanilhaEM, conectada: planilhaConectadaEM, abas: todasAbasEM };
+
+    const antPrimaria = usarEM
+      ? { url: urlPlanilhaAnteriorEM, conectada: planilhaAnteriorConectadaEM, abas: todasAbasAnteriorEM }
+      : { url: urlPlanilhaAnteriorEF, conectada: planilhaAnteriorConectadaEF, abas: todasAbasAnteriorEF };
+    const antSecundaria = usarEM
+      ? { url: urlPlanilhaAnteriorEF, conectada: planilhaAnteriorConectadaEF, abas: todasAbasAnteriorEF }
+      : { url: urlPlanilhaAnteriorEM, conectada: planilhaAnteriorConectadaEM, abas: todasAbasAnteriorEM };
+
+    // Se o slot do segmento ativo estiver preenchido, usa-o estritamente;
+    // se estiver vazio e a outra planilha já estiver conectada (ex.: planilha única com EF+EM juntos), usa-a com o filtro estrito de segmento.
+    const atual = atualPrimaria.url.trim()
+      ? atualPrimaria
+      : atualSecundaria.conectada
+        ? atualSecundaria
+        : atualPrimaria;
+
+    const anterior = antPrimaria.url.trim()
+      ? antPrimaria
+      : antSecundaria.conectada
+        ? antSecundaria
+        : antPrimaria;
+
+    return {
+      urlPlanilha: atual.url,
+      planilhaConectada: atual.conectada,
+      todasAbas: atual.abas,
+      urlPlanilhaAnterior: anterior.url,
+      planilhaAnteriorConectada: anterior.conectada,
+      todasAbasAnterior: anterior.abas,
+    };
+  }, [
+    segmentoAtivo,
+    urlPlanilhaEF,
+    planilhaConectadaEF,
+    todasAbasEF,
+    urlPlanilhaAnteriorEF,
+    planilhaAnteriorConectadaEF,
+    todasAbasAnteriorEF,
+    urlPlanilhaEM,
+    planilhaConectadaEM,
+    todasAbasEM,
+    urlPlanilhaAnteriorEM,
+    planilhaAnteriorConectadaEM,
+    todasAbasAnteriorEM,
+  ]);
+
+  const {
+    urlPlanilha,
+    planilhaConectada,
+    todasAbas,
+    urlPlanilhaAnterior,
+    planilhaAnteriorConectada,
+    todasAbasAnterior,
+  } = fonteAtiva;
+  const conectandoPlanilha = conectandoPlanilhaEF || conectandoPlanilhaEM;
+  const conectandoPlanilhaAnterior = conectandoPlanilhaAnteriorEF || conectandoPlanilhaAnteriorEM;
+
+  // Extrai nome compacto da sala a partir do nome da aba (suporta EF e EM: "7A-1B" -> "7A", "1ªA-1B" -> "1A", "1EM-A-1B" -> "1A")
+  const formatarNomeSala = (aba: string) => formatarNomeSalaDaAba(aba);
+
+  // Filtra abas diagnósticas reais (ignorando abas curriculares Escopo-* / Prova Paulista-*)
+  const todasAbasDiagnostico = useMemo(
+    () => todasAbas.filter((aba) => !ehAbaCurriculoOuProvaPaulista(aba)),
+    [todasAbas]
+  );
+  const todasAbasAnteriorDiagnostico = useMemo(
+    () => todasAbasAnterior.filter((aba) => !ehAbaCurriculoOuProvaPaulista(aba)),
+    [todasAbasAnterior]
+  );
+  const planilhaAtualSomenteCurriculo =
+    planilhaConectada && todasAbas.length > 0 && todasAbasDiagnostico.length === 0;
+  const planilhaAnteriorSomenteCurriculo =
+    planilhaAnteriorConectada &&
+    todasAbasAnterior.length > 0 &&
+    todasAbasAnteriorDiagnostico.length === 0;
+
+  // 1. Identifica as turmas cadastradas na Seção de Identificação (ex: ["6A", "6B"] ou ["1A", "1B"])
   const turmasIdentificadas = useMemo(() => {
     const lista = (data.turmas && data.turmas.length > 0 ? data.turmas : [])
       .map((t) => padronizarNomeTurma(t.nome))
@@ -175,23 +389,167 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
     return "";
   }, [turmasIdentificadas, data.anoEscolar]);
 
-  // 2. Mapeamento histórico: no 1º Bimestre, 7A trabalha com os dados do 6A do ano anterior; 6A veio do 5º ano
+  // 2. Mapeamento histórico (EF e EM):
+  // - EF 1º Bim: 7A -> 6A, 8A -> 7A, 9A -> 8A, 6A -> 5A (transição)
+  // - EM 1º Bim: 1ª Série (1A) -> 9A (transição do 9º Ano EF), 2A -> 1A, 3A -> 2A
   const infoHistorica = useMemo<InfoTurmaHistorica>(() => {
-    return obterTurmaHistoricaAlvo(primeiraTurma, data.bimestre);
-  }, [primeiraTurma, data.bimestre]);
+    return obterTurmaHistoricaAlvo(primeiraTurma, data.bimestre, segmentoAtivo);
+  }, [primeiraTurma, data.bimestre, segmentoAtivo]);
 
-  // Nível escolar detectado da turma alvo
-  const nivelAlvoDetectado = infoHistorica.nivelHistorico || extrairNivelEscolar(data.anoEscolar);
+  // Nível e segmento escolar da série/ano atual configurada na Identificação
+  const nivelAtualDetectado =
+    extrairNivelEscolar(primeiraTurma) || extrairNivelEscolar(data.anoEscolar);
+  const nivelAlvoDetectado =
+    infoHistorica.nivelHistorico || nivelAtualDetectado;
+  const rotuloNivelCabecalho = useMemo(() => {
+    if (!nivelAtualDetectado) return "Todos os Níveis";
+    const rotulo = formatarRotuloNivelEscolar(nivelAtualDetectado, segmentoAtivo);
+    const segLabel =
+      segmentoAtivo === "em"
+        ? "Ensino Médio"
+        : segmentoAtivo === "ef"
+          ? "Ensino Fundamental"
+          : "";
+    return segLabel ? `${rotulo} (${segLabel})` : rotulo;
+  }, [nivelAtualDetectado, segmentoAtivo]);
 
-  // 3. Restringe as abas da planilha estritamente às turmas diagnósticas necessárias:
-  // Se a planilha atual estiver sem abas ou não conectada, utiliza as abas da planilha do ano anterior!
   const isPrimeiroBimestre = (data.bimestre || "").includes("1");
+  const ehPrimeiraSerieEM = segmentoAtivo === "em" && nivelAtualDetectado === "1";
+  const areaCN = useMemo(
+    () => ehDisciplinaCienciasNaturezaEM(data.componenteCurricular),
+    [data.componenteCurricular]
+  );
+  const rotuloAreaCN =
+    areaCN === "quimica"
+      ? "Química"
+      : areaCN === "fisica"
+        ? "Física"
+        : areaCN === "biologia"
+          ? "Biologia"
+          : "";
 
-  // Mapeamento histórico de TODAS as turmas cadastradas na Identificação (ex: 6A, 6B, 6C)
+  // Reseta o fallback de 9º Ano (CN nos 2º–4º Bim) e o filtro de afinidade ao mudar contexto
+  useEffect(() => {
+    setUsandoFallback9AnoCN(false);
+    setFiltroAfinidadeCN("todos");
+  }, [data.componenteCurricular, data.bimestre, segmentoAtivo, nivelAtualDetectado]);
+
+  // Fonte dedicada de coorte dos 9º Anos (EF) para a 1ª Série do Ensino Médio:
+  // Prioridade estrita: 1) EF Ano Anterior -> 2) EM Ano Anterior (se unificada) -> 3) EF Atual -> 4) EM Atual (se unificada)
+  // Filtra estritamente abas do 9º Ano (nunca 6º, 7º ou 8º Ano).
+  const fonteCoorte9Ano = useMemo(() => {
+    const filtrarSomente9Ano = (abas: string[]) =>
+      abas.filter(
+        (aba) =>
+          !ehAbaCurriculoOuProvaPaulista(aba) &&
+          extrairNivelEscolar(aba) === "9" &&
+          extrairSegmentoEscolar(aba) !== "em"
+      );
+
+    const candidatas = [
+      {
+        conectada: planilhaAnteriorConectadaEF,
+        url: urlPlanilhaAnteriorEF.trim(),
+        abas: filtrarSomente9Ano(todasAbasAnteriorEF),
+        origemLabel: "Planilha do Ano Anterior — Ensino Fundamental",
+      },
+      {
+        conectada: planilhaAnteriorConectadaEM,
+        url: urlPlanilhaAnteriorEM.trim(),
+        abas: filtrarSomente9Ano(todasAbasAnteriorEM),
+        origemLabel: "Planilha do Ano Anterior",
+      },
+      {
+        conectada: planilhaConectadaEF,
+        url: urlPlanilhaEF.trim(),
+        abas: filtrarSomente9Ano(todasAbasEF),
+        origemLabel: "Planilha do Ensino Fundamental",
+      },
+      {
+        conectada: planilhaConectadaEM,
+        url: urlPlanilhaEM.trim(),
+        abas: filtrarSomente9Ano(todasAbasEM),
+        origemLabel: "Planilha Conectada",
+      },
+    ];
+
+    const escolhida = candidatas.find((c) => c.conectada && c.url && c.abas.length > 0);
+    return (
+      escolhida || {
+        conectada: false,
+        url: "",
+        abas: [] as string[],
+        origemLabel: "",
+      }
+    );
+  }, [
+    planilhaAnteriorConectadaEF,
+    urlPlanilhaAnteriorEF,
+    todasAbasAnteriorEF,
+    planilhaAnteriorConectadaEM,
+    urlPlanilhaAnteriorEM,
+    todasAbasAnteriorEM,
+    planilhaConectadaEF,
+    urlPlanilhaEF,
+    todasAbasEF,
+    planilhaConectadaEM,
+    urlPlanilhaEM,
+    todasAbasEM,
+  ]);
+
+  // Verifica se existem abas da própria 1ª Série (EM) na planilha ativa do EM
+  const temAbasPropria1EM = useMemo(() => {
+    const abasEM = [...todasAbasDiagnostico, ...todasAbasAnteriorDiagnostico];
+    return abasEM.some(
+      (a) => extrairNivelEscolar(a) === "1" && extrairSegmentoEscolar(a) === "em"
+    );
+  }, [todasAbasDiagnostico, todasAbasAnteriorDiagnostico]);
+
+  // Ativa a leitura da coorte dos 9º Anos para:
+  // 1) 1ª Série (EM) no 1º Bimestre (qualquer disciplina), quando houver abas de 9º Ano disponíveis
+  // 2) 1ª Série (EM) de Química, Física ou Biologia nos demais bimestres quando a planilha EM não tiver dados próprios
+  const deveUsarCoorte9Ano = useMemo(() => {
+    if (!ehPrimeiraSerieEM || fonteCoorte9Ano.abas.length === 0) return false;
+    if (modoExibicaoDescritores === "anterior") return false;
+    if (isPrimeiroBimestre) return true;
+    if (areaCN && (!temAbasPropria1EM || usandoFallback9AnoCN)) return true;
+    return false;
+  }, [
+    ehPrimeiraSerieEM,
+    fonteCoorte9Ano.abas.length,
+    modoExibicaoDescritores,
+    isPrimeiroBimestre,
+    areaCN,
+    temAbasPropria1EM,
+    usandoFallback9AnoCN,
+  ]);
+
+  // Mapeamento histórico de TODAS as turmas cadastradas na Identificação (ex: 6A, 6B ou 1A, 1B)
   const infosHistoricasTurmas = useMemo<InfoTurmaHistorica[]>(() => {
     const base = turmasIdentificadas.length > 0 ? turmasIdentificadas : primeiraTurma ? [primeiraTurma] : [];
-    return base.map((t) => obterTurmaHistoricaAlvo(t, data.bimestre));
-  }, [turmasIdentificadas, primeiraTurma, data.bimestre]);
+    return base.map((t) => obterTurmaHistoricaAlvo(t, data.bimestre, segmentoAtivo));
+  }, [turmasIdentificadas, primeiraTurma, data.bimestre, segmentoAtivo]);
+
+  // Verifica se uma aba diagnóstica é compatível com o segmento do plano (evita vazar EF em planos do EM e vice-versa)
+  const abaCompativelComSegmento = (
+    aba: string,
+    permitirTransicao9AnoPara1EM: boolean
+  ): boolean => {
+    if (!segmentoAtivo) return true;
+    const nivelAba = extrairNivelEscolar(aba);
+    const segAba = extrairSegmentoEscolar(aba);
+    if (!segAba) return true;
+    if (segAba === segmentoAtivo) return true;
+    if (
+      permitirTransicao9AnoPara1EM &&
+      segmentoAtivo === "em" &&
+      nivelAtualDetectado === "1" &&
+      nivelAba === "9"
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   // Descobre a turma atual (Identificação) correspondente a uma aba da planilha
   const obterTurmaAtualDaAba = (aba: string): string => {
@@ -203,13 +561,40 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
   };
 
   const abasDisponiveis = useMemo(() => {
+    // Regra prioritária: 1ª Série (EM) usando coorte histórica dos 9º Anos (EF)
+    // Disponibiliza todas as abas de 9º Ano (pré-selecionando a letra correspondente no useEffect)
+    if (deveUsarCoorte9Ano) {
+      return fonteCoorte9Ano.abas;
+    }
+    const permitirTransicao9 =
+      isPrimeiroBimestre &&
+      segmentoAtivo === "em" &&
+      nivelAtualDetectado === "1" &&
+      modoExibicaoDescritores !== "anterior";
+
+    const abasAtuaisCompativeis = todasAbasDiagnostico.filter((a) =>
+      abaCompativelComSegmento(a, permitirTransicao9)
+    );
+    const abasAnterioresCompativeis = todasAbasAnteriorDiagnostico.filter((a) =>
+      abaCompativelComSegmento(a, permitirTransicao9)
+    );
+
+    const escolherOrigem = (preferirAnterior: boolean): string[] => {
+      if (preferirAnterior) {
+        return abasAnterioresCompativeis.length > 0
+          ? abasAnterioresCompativeis
+          : abasAtuaisCompativeis;
+      }
+      return abasAtuaisCompativeis.length > 0
+        ? abasAtuaisCompativeis
+        : abasAnterioresCompativeis;
+    };
+
     if (infosHistoricasTurmas.length > 1) {
       // Múltiplas turmas: une as abas correspondentes a cada turma cadastrada
-      const abasOrigemMulti = isPrimeiroBimestre
-        ? modoExibicaoDescritores === "comparacao"
-          ? todasAbas.length > 0 ? todasAbas : todasAbasAnterior
-          : todasAbasAnterior.length > 0 ? todasAbasAnterior : todasAbas
-        : todasAbas.length > 0 ? todasAbas : todasAbasAnterior;
+      const abasOrigemMulti = escolherOrigem(
+        isPrimeiroBimestre && modoExibicaoDescritores !== "comparacao"
+      );
 
       if (abasOrigemMulti.length === 0) return [];
 
@@ -222,8 +607,11 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
           alvos = [info.turmaAtual];
         } else if (modoExibicaoDescritores === "atual") {
           alvos = [info.turmaHistorica];
-          // 6º ano no 1º bimestre: se não houver aba do 5º ano, consulta a própria turma do 6º ano
-          if (info.isFundamental1) alvos.push(info.turmaAtual);
+          // Transições de segmento (6º ano ou 1ª série EM no 1º bimestre):
+          // se não houver coorte histórica (5º ou 9º ano), consulta a própria turma
+          if (info.isFundamental1 || info.isTransicaoSegmento) {
+            alvos.push(info.turmaAtual);
+          }
         } else {
           alvos = [info.turmaAtual, info.turmaHistorica];
         }
@@ -238,95 +626,126 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
       });
 
       if (resultado.size > 0) {
-        // Mantém a ordem original das abas na planilha
         return abasOrigemMulti.filter((a) => resultado.has(a));
       }
     }
 
-    // No 1º bimestre:
-    // - Modo "atual": a turma analisada é a coorte dos alunos no ano anterior (ex: se 7A, analisa 6A)
-    //   Buscamos preferencialmente na planilha anterior (ou atual se conectada).
-    // - Modo "anterior": analisa a mesma turma do ano anterior (ex: 7A no ano anterior)
-    //   Buscamos na planilha anterior (ou atual).
-    // - Modo "comparação": permite visualizar ambas.
     let turmaAlvoFormatada = infoHistorica.turmaHistorica;
-    let abasOrigem = todasAbas.length > 0 ? todasAbas : todasAbasAnterior;
+    let abasOrigem = escolherOrigem(false);
 
     if (isPrimeiroBimestre) {
       if (modoExibicaoDescritores === "anterior") {
-        turmaAlvoFormatada = primeiraTurma; // Ex: "7A"
-        abasOrigem = todasAbasAnterior.length > 0 ? todasAbasAnterior : todasAbas;
+        turmaAlvoFormatada = primeiraTurma;
+        abasOrigem = escolherOrigem(true);
       } else if (modoExibicaoDescritores === "atual") {
-        turmaAlvoFormatada = infoHistorica.turmaHistorica; // Ex: "6A"
-        abasOrigem = todasAbasAnterior.length > 0 ? todasAbasAnterior : todasAbas;
+        turmaAlvoFormatada = infoHistorica.turmaHistorica;
+        abasOrigem = escolherOrigem(true);
       } else {
-        // "comparação": prioriza a turma da série atual (ex: 7A) se existir, ou a turma histórica (6A)
         turmaAlvoFormatada = primeiraTurma || infoHistorica.turmaHistorica;
-        abasOrigem = todasAbas.length > 0 ? todasAbas : todasAbasAnterior;
+        abasOrigem = escolherOrigem(false);
       }
     }
 
     if (abasOrigem.length === 0) return [];
 
-    // Se estiver no 1º Bimestre e for 6º Ano (ex: 6A) no modo "atual", a turma alvo é o 5A (Fundamental I)
+    // 6º Ano no 1º Bimestre (modo "atual"): busca 5º ano ou 6º ano para consulta preventiva
     if (isPrimeiroBimestre && modoExibicaoDescritores === "atual" && infoHistorica.isFundamental1) {
-      const abas5Ano = abasOrigem.filter((aba) => {
-        const salaDaAba = formatarNomeSala(aba);
-        return salaDaAba.startsWith("5");
-      });
+      const abas5Ano = abasOrigem.filter((aba) => extrairNivelEscolar(aba) === "5");
       if (abas5Ano.length > 0) return abas5Ano;
-      
-      // Se não há 5º ano, exibe as abas do 6º ano da planilha anterior para consulta preventiva
-      const abas6Ano = abasOrigem.filter((aba) => {
-        const salaDaAba = formatarNomeSala(aba);
-        return salaDaAba.startsWith("6");
-      });
+
+      const abas6Ano = abasOrigem.filter((aba) => extrairNivelEscolar(aba) === "6");
       return abas6Ano;
     }
 
+    // 1ª Série (EM) no 1º Bimestre (modo "atual"): se houver 9º ano (coorte) na planilha anterior, prioriza; senão usa a própria 1ª Série
+    if (
+      isPrimeiroBimestre &&
+      modoExibicaoDescritores === "atual" &&
+      infoHistorica.isTransicaoSegmento &&
+      !infoHistorica.isFundamental1
+    ) {
+      const abasCoorte9 = abasOrigem.filter((aba) => formatarNomeSala(aba) === infoHistorica.turmaHistorica);
+      if (abasCoorte9.length > 0) return abasCoorte9;
+      const abasPropria1EM = abasOrigem.filter((aba) => formatarNomeSala(aba) === infoHistorica.turmaAtual);
+      if (abasPropria1EM.length > 0) return abasPropria1EM;
+      const abasNivel1EM = filtrarAbasPorNivel(abasOrigem, "1", "em");
+      if (abasNivel1EM.length > 0) return abasNivel1EM;
+      const abasNivel9EF = filtrarAbasPorNivel(abasOrigem, "9", "ef");
+      if (abasNivel9EF.length > 0) return abasNivel9EF;
+      return [];
+    }
+
     if (turmaAlvoFormatada) {
-      const filtradas = abasOrigem.filter((aba) => {
-        const salaDaAba = formatarNomeSala(aba);
-        return salaDaAba === turmaAlvoFormatada;
-      });
+      const filtradas = abasOrigem.filter((aba) => formatarNomeSala(aba) === turmaAlvoFormatada);
       if (filtradas.length > 0) return filtradas;
     }
 
-    // Fallback apenas se nenhuma turma foi cadastrada na identificação: filtra pelo nível escolar
+    // Fallback estrito pelo nível e segmento alvo (nunca vaza abas de outro segmento!)
     if (nivelAlvoDetectado) {
-      const filtradasNivel = filtrarAbasPorNivel(abasOrigem, nivelAlvoDetectado);
+      const segBusca =
+        modoExibicaoDescritores === "anterior"
+          ? segmentoAtivo
+          : infoHistorica.segmentoHistorico || segmentoAtivo;
+      const filtradasNivel = filtrarAbasPorNivel(abasOrigem, nivelAlvoDetectado, segBusca);
       if (filtradasNivel.length > 0) return filtradasNivel;
+    }
+
+    if (nivelAtualDetectado && nivelAtualDetectado !== nivelAlvoDetectado) {
+      const filtradasNivelAtual = filtrarAbasPorNivel(abasOrigem, nivelAtualDetectado, segmentoAtivo);
+      if (filtradasNivelAtual.length > 0) return filtradasNivelAtual;
+    }
+
+    // Se há nível/segmento configurado na Identificação e nenhuma aba compatível existe, retorna vazio
+    // para evitar exibir turmas/descritores do Ensino Fundamental em um plano do Ensino Médio (ou vice-versa).
+    if (segmentoAtivo || nivelAtualDetectado) {
+      return [];
     }
 
     return abasOrigem;
   }, [
-    todasAbas,
-    todasAbasAnterior,
+    todasAbasDiagnostico,
+    todasAbasAnteriorDiagnostico,
     infoHistorica.turmaHistorica,
+    infoHistorica.turmaAtual,
     infoHistorica.isFundamental1,
+    infoHistorica.isTransicaoSegmento,
+    infoHistorica.segmentoHistorico,
     infosHistoricasTurmas,
     nivelAlvoDetectado,
+    nivelAtualDetectado,
+    segmentoAtivo,
     isPrimeiroBimestre,
     modoExibicaoDescritores,
     primeiraTurma,
+    deveUsarCoorte9Ano,
+    fonteCoorte9Ano.abas,
   ]);
 
-  // Função para formatar o rótulo limpo do seletor: ex: "6A - 1º Bimestre"
+  // Função para formatar o rótulo limpo do seletor: ex: "1ª Série (1A) - 1º Bimestre", "9A - 1º Bimestre (9º Ano EF)" ou "6A - 1º Bimestre"
   const formatarRotuloAba = (aba: string) => {
     const sala = formatarNomeSala(aba);
-    const matchBim = aba.match(/[-–]\s*([1-4])\s*[Bb]/i);
+    const nivel = extrairNivelEscolar(aba);
+    const seg = extrairSegmentoEscolar(aba);
+    const matchBim = aba.match(/[-–—]\s*([1-4])\s*[Bb]/i);
     let bimStr = data.bimestre || "1º Bimestre";
     if (matchBim) {
       bimStr = `${matchBim[1]}º Bimestre`;
     }
+    if (nivel && seg === "em") {
+      return `${nivel}ª Série (${sala}) - ${bimStr}`;
+    }
+    if (ehPrimeiraSerieEM && nivel === "9") {
+      return `${sala} - ${bimStr} (9º Ano EF · Coorte anterior)`;
+    }
     return `${sala} - ${bimStr}`;
   };
 
-  // 4. Tenta encontrar a aba ideal para a turma e bimestre
+  // 4. Tenta encontrar a aba ideal para a turma e bimestre (e limpa imediatamente quando não há abas compatíveis!)
   useEffect(() => {
-    const algumaPlanilhaConectada = planilhaConectada || planilhaAnteriorConectada;
+    const algumaPlanilhaConectada =
+      planilhaConectada || planilhaAnteriorConectada || fonteCoorte9Ano.conectada;
     if (algumaPlanilhaConectada && abasDisponiveis.length > 0) {
-      // Preserva a turma escolhida manualmente no seletor (ex: 6B) se ela continuar disponível,
+      // Preserva a turma escolhida manualmente no seletor se ela continuar disponível,
       // ajustando apenas para a aba do bimestre correspondente dessa mesma turma
       if (abaSelecionada && abasDisponiveis.includes(abaSelecionada)) {
         const sufixo = obterSufixoBimestreRecuperacao(data.bimestre);
@@ -339,9 +758,13 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
       }
 
       const sufixoBim = obterSufixoBimestreRecuperacao(data.bimestre);
-      const turmaAlvo = isPrimeiroBimestre
-        ? (modoExibicaoDescritores === "anterior" ? primeiraTurma : infoHistorica.turmaHistorica)
-        : infoHistorica.turmaHistorica;
+      const turmaAlvo = deveUsarCoorte9Ano
+        ? infoHistorica.turmaHistorica
+        : isPrimeiroBimestre
+          ? modoExibicaoDescritores === "anterior"
+            ? primeiraTurma
+            : infoHistorica.turmaHistorica
+          : infoHistorica.turmaHistorica;
 
       const abaEncontrada =
         (turmaAlvo &&
@@ -357,14 +780,19 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
       if (abaEncontrada && abaEncontrada !== abaSelecionada) {
         setAbaSelecionada(abaEncontrada);
       }
-    } else if (!algumaPlanilhaConectada) {
-      setAbaSelecionada("");
+    } else {
+      // Sem planilha conectada OU sem nenhuma aba compatível com a série/segmento atual:
+      // limpa estados imediatamente para nunca exibir dados residuais de outro segmento (ex.: EF em EM).
+      if (abaSelecionada) setAbaSelecionada("");
       setDescritores([]);
       setDescritoresAnterior([]);
+      setSelecionadosIds(new Set());
     }
   }, [
     planilhaConectada,
     planilhaAnteriorConectada,
+    fonteCoorte9Ano.conectada,
+    deveUsarCoorte9Ano,
     abasDisponiveis,
     data.bimestre,
     infoHistorica.turmaHistorica,
@@ -374,40 +802,75 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
   ]);
 
   // 4. Carrega os descritores ao selecionar a aba ou mudar o componente curricular
-  // Se estiver no 1º bimestre e analisando o Atual (ex: 7A analisando o 6A do ano anterior),
-  // se a aba pertencer à planilha anterior ou atual, utiliza a URL correspondente!
   useEffect(() => {
-    if (!abaSelecionada) {
+    if (!abaSelecionada || !abasDisponiveis.includes(abaSelecionada)) {
       setDescritores([]);
+      setSelecionadosIds(new Set());
       return;
     }
 
-    // Identifica qual planilha contém a abaSelecionada:
-    // 1. Se estiver na planilha atual
+    // Identifica qual planilha contém a abaSelecionada respeitando a coorte do 9º Ano e o modo ativo
     let urlParaCarregar = "";
-    if (planilhaConectada && todasAbas.includes(abaSelecionada)) {
-      urlParaCarregar = urlPlanilha.trim();
-    } else if (planilhaAnteriorConectada && todasAbasAnterior.includes(abaSelecionada)) {
-      // Se a aba estiver na planilha do ano anterior (ex: aba do 6A para analisar o 7A no 1º bimestre)
+    const prefereAnteriorNo1B =
+      isPrimeiroBimestre && modoExibicaoDescritores !== "comparacao";
+
+    if (deveUsarCoorte9Ano && fonteCoorte9Ano.abas.includes(abaSelecionada) && fonteCoorte9Ano.url) {
+      urlParaCarregar = fonteCoorte9Ano.url;
+    } else if (
+      prefereAnteriorNo1B &&
+      planilhaAnteriorConectada &&
+      todasAbasAnteriorDiagnostico.includes(abaSelecionada)
+    ) {
       urlParaCarregar = urlPlanilhaAnterior.trim();
-    } else if (planilhaConectada && urlPlanilha.trim()) {
+    } else if (planilhaConectada && todasAbasDiagnostico.includes(abaSelecionada)) {
       urlParaCarregar = urlPlanilha.trim();
-    } else if (planilhaAnteriorConectada && urlPlanilhaAnterior.trim()) {
+    } else if (
+      planilhaAnteriorConectada &&
+      todasAbasAnteriorDiagnostico.includes(abaSelecionada)
+    ) {
       urlParaCarregar = urlPlanilhaAnterior.trim();
     }
 
     if (!urlParaCarregar) {
       setDescritores([]);
+      setSelecionadosIds(new Set());
       return;
     }
 
     let ativo = true;
+    // Limpa imediatamente descritores da turma anterior para evitar exibir dados residuais durante o carregamento
+    setDescritores([]);
+    setSelecionadosIds(new Set());
     setCarregando(true);
     setErroMsg("");
 
-    carregarDescritoresDaAba(abaSelecionada, data.componenteCurricular, urlParaCarregar)
+    const permitirFallbackCiencias9Ano = ehPrimeiraSerieEM && Boolean(areaCN);
+
+    carregarDescritoresDaAba(
+      abaSelecionada,
+      data.componenteCurricular,
+      urlParaCarregar,
+      { permitirFallbackCiencias9Ano }
+    )
       .then((items) => {
         if (!ativo) return;
+
+        // Para 1ª Série (EM) de Química, Física ou Biologia nos 2º–4º Bimestres:
+        // se a aba do EM não possuir descritores da disciplina e houver abas de 9º Ano (Ciências), ativa o fallback automaticamente
+        if (
+          items.length === 0 &&
+          ehPrimeiraSerieEM &&
+          Boolean(areaCN) &&
+          !isPrimeiroBimestre &&
+          !deveUsarCoorte9Ano &&
+          !usandoFallback9AnoCN &&
+          fonteCoorte9Ano.abas.length > 0 &&
+          modoExibicaoDescritores !== "anterior"
+        ) {
+          setUsandoFallback9AnoCN(true);
+          return;
+        }
+
         setDescritores(items);
 
         // Identifica quais itens DESTA SALA ESPECÍFICA já estão presentes no texto
@@ -422,7 +885,6 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
           }
         });
 
-        // Se for uma sala nova sem itens salvos, os quadrinhos iniciam em branco!
         setSelecionadosIds(novosSelecionados);
       })
       .finally(() => {
@@ -432,43 +894,72 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
     return () => {
       ativo = false;
     };
-  }, [planilhaConectada, planilhaAnteriorConectada, todasAbas, todasAbasAnterior, abaSelecionada, data.componenteCurricular, urlPlanilha, urlPlanilhaAnterior]);
+  }, [
+    planilhaConectada,
+    planilhaAnteriorConectada,
+    todasAbasDiagnostico,
+    todasAbasAnteriorDiagnostico,
+    abasDisponiveis,
+    abaSelecionada,
+    data.componenteCurricular,
+    urlPlanilha,
+    urlPlanilhaAnterior,
+    isPrimeiroBimestre,
+    modoExibicaoDescritores,
+    deveUsarCoorte9Ano,
+    fonteCoorte9Ano.url,
+    fonteCoorte9Ano.abas,
+    ehPrimeiraSerieEM,
+    areaCN,
+    usandoFallback9AnoCN,
+  ]);
 
-  // 4.1 Carrega descritores da Planilha do Ano Anterior para a mesma turma/período (ou na planilha atual se não houver 2ª planilha)
+  // 4.1 Carrega descritores da Planilha do Ano Anterior para a mesma turma/período (ou na planilha atual se compatível)
   useEffect(() => {
-    if (!abaSelecionada) {
+    if (!abaSelecionada || !abasDisponiveis.includes(abaSelecionada)) {
       setDescritoresAnterior([]);
       return;
     }
 
-    const urlFonteAnterior = planilhaAnteriorConectada && urlPlanilhaAnterior.trim()
-      ? urlPlanilhaAnterior.trim()
-      : (planilhaConectada && urlPlanilha.trim() ? urlPlanilha.trim() : "");
+    const abasAntCompativeis = todasAbasAnteriorDiagnostico.filter((a) =>
+      abaCompativelComSegmento(a, false)
+    );
+    const abasAtuCompativeis = todasAbasDiagnostico.filter((a) =>
+      abaCompativelComSegmento(a, false)
+    );
 
-    const abasFonteAnterior = planilhaAnteriorConectada && todasAbasAnterior.length > 0
-      ? todasAbasAnterior
-      : todasAbas;
+    const urlFonteAnterior =
+      planilhaAnteriorConectada && urlPlanilhaAnterior.trim() && abasAntCompativeis.length > 0
+        ? urlPlanilhaAnterior.trim()
+        : planilhaConectada && urlPlanilha.trim() && abasAtuCompativeis.length > 0
+          ? urlPlanilha.trim()
+          : "";
+
+    const abasFonteAnterior =
+      planilhaAnteriorConectada && abasAntCompativeis.length > 0
+        ? abasAntCompativeis
+        : abasAtuCompativeis;
 
     if (!urlFonteAnterior || abasFonteAnterior.length === 0) {
       setDescritoresAnterior([]);
       return;
     }
 
-    const isPrimeiroBimestre = (data.bimestre || "").includes("1");
-    // No 1º bimestre:
-    // O modo "Anterior" deve analisar a mesma turma escolar do ano anterior (ex: se selecionou 6A correspondente ao 7A, busca o 7A do ano anterior; ou se a aba já for 7A, busca 7A)
-    // Para identificar qual é a turma escolar de referência: primeiraTurma (ex: "7A") ou o nível atual
     const turmaAtualDaAba = obterTurmaAtualDaAba(abaSelecionada);
-    const turmaAnoAnteriorAlvo = isPrimeiroBimestre && turmaAtualDaAba
-      ? turmaAtualDaAba
-      : formatarNomeSala(abaSelecionada);
+    const turmaAnoAnteriorAlvo =
+      isPrimeiroBimestre && turmaAtualDaAba
+        ? turmaAtualDaAba
+        : formatarNomeSala(abaSelecionada);
 
-    const matchBim = abaSelecionada.match(/[-–]\s*([1-4])\s*[Bb]/i);
-    const sufixoBim = matchBim ? matchBim[1].toUpperCase() + "B" : obterSufixoBimestreRecuperacao(data.bimestre);
+    const matchBim = abaSelecionada.match(/[-–—]\s*([1-4])\s*[Bb]/i);
+    const sufixoBim = matchBim
+      ? matchBim[1].toUpperCase() + "B"
+      : obterSufixoBimestreRecuperacao(data.bimestre);
 
-    // Busca a turma do ano anterior (ex: 7A no ano anterior)
     const abaCorrespondenteAnterior =
-      abasFonteAnterior.find((a) => formatarNomeSala(a) === turmaAnoAnteriorAlvo && a.toUpperCase().includes(sufixoBim)) ||
+      abasFonteAnterior.find(
+        (a) => formatarNomeSala(a) === turmaAnoAnteriorAlvo && a.toUpperCase().includes(sufixoBim)
+      ) ||
       abasFonteAnterior.find((a) => formatarNomeSala(a) === turmaAnoAnteriorAlvo) ||
       "";
 
@@ -478,6 +969,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
     }
 
     let ativo = true;
+    setDescritoresAnterior([]);
     setCarregandoAnterior(true);
     carregarDescritoresDaAba(abaCorrespondenteAnterior, data.componenteCurricular, urlFonteAnterior)
       .then((items) => {
@@ -496,16 +988,19 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
     };
   }, [
     abaSelecionada,
+    abasDisponiveis,
     primeiraTurma,
     infosHistoricasTurmas,
+    segmentoAtivo,
     planilhaAnteriorConectada,
     urlPlanilhaAnterior,
-    todasAbasAnterior,
+    todasAbasAnteriorDiagnostico,
     planilhaConectada,
     urlPlanilha,
-    todasAbas,
+    todasAbasDiagnostico,
     data.componenteCurricular,
     data.bimestre,
+    isPrimeiroBimestre,
   ]);
 
   // 5. Carrega habilidades históricas do 6º Ano para prevenção pedagógica (quando painel de prevenção for aberto)
@@ -658,13 +1153,23 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
     onChange("aprendizagensNaoConsolidadas", formatarMapaParaTexto(mapa));
   };
 
-  // Selecionar todos os descritores filtrados da sala atual
+  // Selecionar todos os descritores filtrados da sala atual (respeitando modo ativo e eventual filtro de foco CN)
   const handleSelectAll = () => {
+    const baseAlvo =
+      modoExibicaoDescritores === "anterior"
+        ? descritoresAnterior
+        : descritores.length > 0
+          ? descritores
+          : descritoresAnterior;
+    const listaAlvo =
+      filtroAfinidadeCN === "foco" && areaCN && baseAlvo.some((d) => Boolean(d.origemMapeada))
+        ? baseAlvo.filter((d) => d.afinidadeArea === areaCN)
+        : baseAlvo;
     const novosIds = new Set(selecionadosIds);
     const salaFormatada = formatarNomeSala(abaSelecionada);
     const mapa = parsearDescritoresDoTexto(data.aprendizagensNaoConsolidadas || "");
 
-    descritores.forEach((item) => {
+    listaAlvo.forEach((item) => {
       novosIds.add(item.id);
       const taxaFmt = formatarPorcentagem2Casas(item.taxaAcerto);
       const turmas = mapa.get(item.descricao) || [];
@@ -724,7 +1229,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
             <Layers className="w-4 h-4 text-amber-600" />
             <span>
-              Planilha de Diagnóstico • {nivelAlvoDetectado ? `${nivelAlvoDetectado}º Ano` : "Todos os Níveis"}
+              Planilha de Diagnóstico • {rotuloNivelCabecalho}
             </span>
             {data.componenteCurricular && (
               <span className="px-2 py-0.5 bg-sky-100 text-sky-800 rounded font-medium text-[11px]">
@@ -745,93 +1250,272 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
 
         {painelAberto && (
           <div className="p-4 space-y-4">
-            {/* Campos para o Professor Inserir os Links das Duas Planilhas (Ano Atual e Ano Anterior) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-              {/* 1. Planilha do Ano Atual */}
-              <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between">
-                  <label className="block text-[11px] font-bold text-slate-800 uppercase flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-sky-500 inline-block"></span>
-                    <span>1. Planilha do Ano Atual (Vigente):</span>
-                  </label>
-                  {planilhaConectada && (
-                    <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
-                      Conectada ({todasAbas.length} abas)
-                    </span>
-                  )}
+            {/* Links das Planilhas Diagnósticas (recolhido por padrão; links empilhados um acima do outro quando expandido) */}
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setLinksPlanilhasAbertos((v) => !v)}
+                className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Link className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="font-bold text-slate-800 uppercase text-[11px] tracking-wide">
+                    Links das Planilhas de Diagnóstico (EF e EM)
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      segmentoAtivo === "ef"
+                        ? "bg-amber-50 text-amber-800 border-amber-200"
+                        : planilhaConectadaEF || planilhaAnteriorConectadaEF
+                          ? "bg-sky-50 text-sky-700 border-sky-200"
+                          : "bg-slate-100 text-slate-500 border-slate-200"
+                    }`}
+                  >
+                    EF:{" "}
+                    {planilhaConectadaEF
+                      ? `${todasAbasEF.length} abas`
+                      : planilhaAnteriorConectadaEF
+                        ? `${todasAbasAnteriorEF.length} abas (ant.)`
+                        : "Não conectada"}
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      segmentoAtivo === "em"
+                        ? "bg-amber-50 text-amber-800 border-amber-200"
+                        : planilhaConectadaEM || planilhaAnteriorConectadaEM
+                          ? "bg-sky-50 text-sky-700 border-sky-200"
+                          : "bg-slate-100 text-slate-500 border-slate-200"
+                    }`}
+                  >
+                    EM:{" "}
+                    {planilhaConectadaEM
+                      ? `${todasAbasEM.length} abas`
+                      : planilhaAnteriorConectadaEM
+                        ? `${todasAbasAnteriorEM.length} abas (ant.)`
+                        : "Não conectada"}
+                  </span>
                 </div>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                  <span>{linksPlanilhasAbertos ? "Recolher links" : "Expandir links"}</span>
+                  {linksPlanilhasAbertos ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </button>
 
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
-                      <Link className="w-3.5 h-3.5" />
+              {linksPlanilhasAbertos && (
+                <div className="p-3 border-t border-slate-200/80 bg-slate-50/50 space-y-3">
+                  {/* BLOCO 1: ENSINO FUNDAMENTAL (6º ao 9º Ano) */}
+                  <div
+                    className={`rounded-xl p-3 space-y-2.5 border transition-colors ${
+                      segmentoAtivo !== "em"
+                        ? "bg-white border-amber-300 ring-1 ring-amber-200/70"
+                        : "bg-white border-slate-200"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wide">
+                          Ensino Fundamental (6º ao 9º Ano)
+                        </span>
+                        {segmentoAtivo === "ef" && (
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                            Em uso neste plano
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {planilhaConectadaEF && (
+                          <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
+                            Atual ({todasAbasEF.length} abas)
+                          </span>
+                        )}
+                        {planilhaAnteriorConectadaEF && (
+                          <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                            Anterior ({todasAbasAnteriorEF.length} abas)
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <input
-                      type="text"
-                      value={urlPlanilha}
-                      onChange={(e) => {
-                        setUrlPlanilha(e.target.value);
-                        if (planilhaConectada) setPlanilhaConectada(false);
-                      }}
-                      placeholder="Cole o link da planilha do ano atual (Google Sheets)"
-                      className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono text-[11px]"
-                    />
+
+                    <div className="space-y-2">
+                      {/* EF — Ano Atual */}
+                      <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <label className="block text-[10px] font-bold text-slate-700 uppercase flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-sky-500 inline-block"></span>
+                          <span>1. Ano Atual (EF — Vigente):</span>
+                        </label>
+                        <div className="flex gap-2">
+                          <div className="relative flex-1">
+                            <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                              <Link className="w-3.5 h-3.5" />
+                            </div>
+                            <input
+                              type="text"
+                              value={urlPlanilhaEF}
+                              onChange={(e) => {
+                                setUrlPlanilhaEF(e.target.value);
+                                if (planilhaConectadaEF) setPlanilhaConectadaEF(false);
+                              }}
+                              placeholder="Link da planilha diagnóstica atual (Ensino Fundamental)"
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono text-[11px]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => conectarPlanilhaSegmento("ef", "atual")}
+                            disabled={conectandoPlanilhaEF}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilhaEF ? "animate-spin" : ""}`} />
+                            <span>{conectandoPlanilhaEF ? "..." : planilhaConectadaEF ? "Atualizar" : "Conectar"}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* EF — Ano Anterior */}
+                      <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <label className="block text-[10px] font-bold text-slate-700 uppercase flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block"></span>
+                          <span>2. Ano Anterior (EF — Histórico / Comparação):</span>
+                        </label>
+                        <div className="flex gap-2">
+                          <div className="relative flex-1">
+                            <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                              <Link className="w-3.5 h-3.5" />
+                            </div>
+                            <input
+                              type="text"
+                              value={urlPlanilhaAnteriorEF}
+                              onChange={(e) => {
+                                setUrlPlanilhaAnteriorEF(e.target.value);
+                                if (planilhaAnteriorConectadaEF) setPlanilhaAnteriorConectadaEF(false);
+                              }}
+                              placeholder="Link da planilha do ano anterior (Ensino Fundamental)"
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono text-[11px]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => conectarPlanilhaSegmento("ef", "anterior")}
+                            disabled={conectandoPlanilhaAnteriorEF}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilhaAnteriorEF ? "animate-spin" : ""}`} />
+                            <span>{conectandoPlanilhaAnteriorEF ? "..." : planilhaAnteriorConectadaEF ? "Atualizar" : "Conectar"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleConectarPlanilha()}
-                    disabled={conectandoPlanilha}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
+                  {/* BLOCO 2: ENSINO MÉDIO (1ª à 3ª Série) */}
+                  <div
+                    className={`rounded-xl p-3 space-y-2.5 border transition-colors ${
+                      segmentoAtivo === "em"
+                        ? "bg-white border-amber-300 ring-1 ring-amber-200/70"
+                        : "bg-white border-slate-200"
+                    }`}
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilha ? "animate-spin" : ""}`} />
-                    <span>{conectandoPlanilha ? "..." : planilhaConectada ? "Atualizar" : "Conectar"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. Planilha do Ano Anterior (Para Comparação) */}
-              <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between">
-                  <label className="block text-[11px] font-bold text-slate-800 uppercase flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block"></span>
-                    <span>2. Planilha do Ano Anterior (Histórico / Comparação):</span>
-                  </label>
-                  {planilhaAnteriorConectada && (
-                    <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                      Conectada ({todasAbasAnterior.length} abas)
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
-                      <Link className="w-3.5 h-3.5" />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wide">
+                          Ensino Médio (1ª à 3ª Série)
+                        </span>
+                        {segmentoAtivo === "em" && (
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                            Em uso neste plano
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {planilhaConectadaEM && (
+                          <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
+                            Atual ({todasAbasEM.length} abas)
+                          </span>
+                        )}
+                        {planilhaAnteriorConectadaEM && (
+                          <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                            Anterior ({todasAbasAnteriorEM.length} abas)
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <input
-                      type="text"
-                      value={urlPlanilhaAnterior}
-                      onChange={(e) => {
-                        setUrlPlanilhaAnterior(e.target.value);
-                        if (planilhaAnteriorConectada) setPlanilhaAnteriorConectada(false);
-                      }}
-                      placeholder="Cole o link da planilha do ano anterior (Google Sheets)"
-                      className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono text-[11px]"
-                    />
-                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleConectarPlanilhaAnterior()}
-                    disabled={conectandoPlanilhaAnterior}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilhaAnterior ? "animate-spin" : ""}`} />
-                    <span>{conectandoPlanilhaAnterior ? "..." : planilhaAnteriorConectada ? "Atualizar" : "Conectar"}</span>
-                  </button>
+                    <div className="space-y-2">
+                      {/* EM — Ano Atual */}
+                      <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <label className="block text-[10px] font-bold text-slate-700 uppercase flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-sky-500 inline-block"></span>
+                          <span>1. Ano Atual (EM — Vigente):</span>
+                        </label>
+                        <div className="flex gap-2">
+                          <div className="relative flex-1">
+                            <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                              <Link className="w-3.5 h-3.5" />
+                            </div>
+                            <input
+                              type="text"
+                              value={urlPlanilhaEM}
+                              onChange={(e) => {
+                                setUrlPlanilhaEM(e.target.value);
+                                if (planilhaConectadaEM) setPlanilhaConectadaEM(false);
+                              }}
+                              placeholder="Link da planilha diagnóstica atual (Ensino Médio)"
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono text-[11px]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => conectarPlanilhaSegmento("em", "atual")}
+                            disabled={conectandoPlanilhaEM}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilhaEM ? "animate-spin" : ""}`} />
+                            <span>{conectandoPlanilhaEM ? "..." : planilhaConectadaEM ? "Atualizar" : "Conectar"}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* EM — Ano Anterior */}
+                      <div className="bg-slate-50/70 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <label className="block text-[10px] font-bold text-slate-700 uppercase flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block"></span>
+                          <span>2. Ano Anterior (EM — Histórico / Comparação):</span>
+                        </label>
+                        <div className="flex gap-2">
+                          <div className="relative flex-1">
+                            <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                              <Link className="w-3.5 h-3.5" />
+                            </div>
+                            <input
+                              type="text"
+                              value={urlPlanilhaAnteriorEM}
+                              onChange={(e) => {
+                                setUrlPlanilhaAnteriorEM(e.target.value);
+                                if (planilhaAnteriorConectadaEM) setPlanilhaAnteriorConectadaEM(false);
+                              }}
+                              placeholder="Link da planilha do ano anterior (Ensino Médio)"
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono text-[11px]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => conectarPlanilhaSegmento("em", "anterior")}
+                            disabled={conectandoPlanilhaAnteriorEM}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shadow-2xs"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilhaAnteriorEM ? "animate-spin" : ""}`} />
+                            <span>{conectandoPlanilhaAnteriorEM ? "..." : planilhaAnteriorConectadaEM ? "Atualizar" : "Conectar"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* AVISO PEDAGÓGICO: 6º Ano no 1º Bimestre (Transição do Fundamental I / Sem dados do 5A) */}
@@ -897,7 +1581,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                           <span>Carregando dados históricos do 6º ano...</span>
                         </div>
                       ) : habilidadesPrevencao.length > 0 ? (
-                        <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100">
+                        <div className="space-y-1.5 divide-y divide-slate-100">
                           {habilidadesPrevencao.slice(0, 10).map((hab) => {
                             const isAdded = (data.aprendizagensNaoConsolidadas || "").includes(
                               hab.descricao
@@ -979,6 +1663,94 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
               </div>
             )}
 
+            {/* AVISO PEDAGÓGICO: 1ª Série do Ensino Médio no 1º Bimestre (exibido quando não há abas de 9º Ano conectadas) */}
+            {infoHistorica.isTransicaoSegmento && !infoHistorica.isFundamental1 && !deveUsarCoorte9Ano && (
+              <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl flex items-start gap-2.5 shadow-2xs">
+                <div className="p-1.5 bg-indigo-100 text-indigo-700 rounded-lg flex-shrink-0 mt-0.5">
+                  <Info className="w-4 h-4" />
+                </div>
+                <div className="flex-1">
+                  <h4 className="text-xs font-bold text-indigo-950">
+                    Transição para o Ensino Médio — 1ª Série no 1º Bimestre
+                  </h4>
+                  <p className="text-xs text-indigo-900/90 leading-relaxed mt-0.5">
+                    {infoHistorica.motivoAviso}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* BANNER INFORMATIVO: Coorte dos 9º Anos (EF) ativa para a 1ª Série (EM) */}
+            {deveUsarCoorte9Ano && (
+              <div className="p-3 bg-sky-50/80 border border-sky-200 rounded-xl flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <Info className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                  <p className="text-xs text-sky-950 leading-snug">
+                    {areaCN && descritores.some((d) => Boolean(d.origemMapeada)) ? (
+                      <>
+                        <strong>Base diagnóstica dos 9º Anos (EF):</strong> exibindo descritores de{" "}
+                        <strong>Ciências</strong> ({fonteCoorte9Ano.origemLabel}) para{" "}
+                        <strong>{rotuloAreaCN} — 1ª Série (EM)</strong>.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Coorte dos 9º Anos do ano anterior:</strong> exibindo abas dos 9º Anos (
+                        {fonteCoorte9Ano.origemLabel}) para a <strong>1ª Série</strong>.
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {areaCN &&
+                  descritores.some((d) => Boolean(d.origemMapeada)) &&
+                  (() => {
+                    const qtdFoco = descritores.filter((d) => d.afinidadeArea === areaCN).length;
+                    if (qtdFoco === 0) return null;
+                    return (
+                      <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-lg border border-sky-200 shrink-0 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setFiltroAfinidadeCN("todos")}
+                          className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                            filtroAfinidadeCN === "todos"
+                              ? "bg-sky-600 text-white"
+                              : "text-slate-600 hover:bg-slate-50"
+                          }`}
+                        >
+                          Todos de Ciências ({descritores.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFiltroAfinidadeCN("foco")}
+                          className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                            filtroAfinidadeCN === "foco"
+                              ? "bg-indigo-600 text-white"
+                              : "text-slate-600 hover:bg-slate-50"
+                          }`}
+                        >
+                          Foco em {rotuloAreaCN} ({qtdFoco})
+                        </button>
+                      </div>
+                    );
+                  })()}
+              </div>
+            )}
+
+            {/* AVISO: Planilha curricular (Escopo / Prova Paulista) conectada por engano na Sessão 2 */}
+            {(planilhaAtualSomenteCurriculo || planilhaAnteriorSomenteCurriculo) && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
+                <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    A planilha conectada possui abas de Currículo (Escopo / Prova Paulista), não abas de Diagnóstico por turma.
+                  </p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    Conecte na Sessão 2 a planilha de desempenho diagnóstico por turma (abas como <code className="bg-amber-100 px-1 rounded">1A-1B</code>, <code className="bg-amber-100 px-1 rounded">2A-1B</code> ou <code className="bg-amber-100 px-1 rounded">6A-1B</code>). Planilhas de Escopo e Prova Paulista devem ser conectadas na Sessão 3.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Mensagem de Erro */}
             {erroMsg && (
               <p className="text-xs text-rose-600 bg-rose-50 p-2.5 rounded-lg border border-rose-200">
@@ -987,7 +1759,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
             )}
 
             {/* Seletor de Turma/Aba e Ações só aparecem DEPOIS de conectar ao menos uma planilha e se houver abas disponíveis */}
-            {(planilhaConectada || planilhaAnteriorConectada) ? (
+            {(planilhaConectada || planilhaAnteriorConectada || fonteCoorte9Ano.conectada) ? (
               abasDisponiveis.length > 0 ? (
                 <div className="space-y-3 pt-1 border-t border-slate-200/60">
                   <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
@@ -1080,7 +1852,32 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                     </div>
                   )}
                 </div>
-              ) : null
+              ) : (
+                !planilhaAtualSomenteCurriculo &&
+                !planilhaAnteriorSomenteCurriculo && (
+                  <div className="p-3 bg-slate-100/80 border border-slate-200 rounded-lg text-xs text-slate-700 space-y-1">
+                    <p className="font-semibold text-slate-800">
+                      Nenhuma aba compatível com {rotuloNivelCabecalho} encontrada na planilha de diagnóstico conectada.
+                    </p>
+                    {(todasAbasDiagnostico.length > 0 || todasAbasAnteriorDiagnostico.length > 0) && (
+                      <p className="text-[11px] text-slate-500">
+                        Abas presentes na planilha conectada:{" "}
+                        <strong>
+                          {Array.from(
+                            new Set([...todasAbasDiagnostico, ...todasAbasAnteriorDiagnostico])
+                          )
+                            .slice(0, 8)
+                            .join(", ")}
+                          {todasAbasDiagnostico.length + todasAbasAnteriorDiagnostico.length > 8
+                            ? "…"
+                            : ""}
+                        </strong>
+                        . Conecte a planilha diagnóstica correspondente ao segmento selecionado na Sessão 1.
+                      </p>
+                    )}
+                  </div>
+                )
+              )
             ) : (
               !conectandoPlanilha && !conectandoPlanilhaAnterior && !erroMsg && (
                 <p className="text-xs text-slate-500 italic py-1">
@@ -1115,6 +1912,18 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                   listaParaExibir = listaAtualOrdenada.length > 0 ? listaAtualOrdenada : listaAnteriorOrdenada;
                 }
 
+                // Aplica filtro opcional de afinidade (Química / Física / Biologia) quando os descritores vieram de Ciências (9º Ano EF)
+                if (
+                  filtroAfinidadeCN === "foco" &&
+                  areaCN &&
+                  listaParaExibir.some((d) => Boolean(d.origemMapeada))
+                ) {
+                  const filtradosCN = listaParaExibir.filter((d) => d.afinidadeArea === areaCN);
+                  if (filtradosCN.length > 0) {
+                    listaParaExibir = filtradosCN;
+                  }
+                }
+
                 // Normalizador consistente: minúsculas, sem acentos, sem pontuações, espaços simples
                 const normalizarChave = (txt: string) => {
                   if (!txt) return "";
@@ -1127,10 +1936,12 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                     .trim();
                 };
 
-                // Extrai código de habilidade oficial (ex: "EF07MA01", "EF06MA04" ou "D01") de forma estrita
+                // Extrai código de habilidade oficial (EF, EM, SAEB/SARESP ou ENEM/Provão Paulista)
                 const extrairCodigoHabilidade = (txt: string) => {
                   if (!txt) return null;
-                  const m = txt.match(/\b([A-Z]{2}\d{2}[A-Z]{2}\d{2}|D\d{2,3})\b/i);
+                  const m = txt.match(
+                    /\b(EF\d{2}[A-Z]{2}\d{2}[A-Z]?|EM\d{2}[A-Z]{2,3}\d{2,3}[A-Z]?|D\d{1,3}[A-Z]?|H\d{1,3}[A-Z]?)\b/i
+                  );
                   return m ? m[1].toUpperCase() : null;
                 };
 
@@ -1207,7 +2018,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                 }
 
                 return (
-                  <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100">
+                  <div className="space-y-1.5 divide-y divide-slate-100">
                     {listaParaExibir.map((item, index) => {
                         const isChecked = selecionadosIds.has(item.id);
                         const itemAnterior = buscarCorrespondenteAnterior(item, index);
@@ -1290,7 +2101,17 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                                   </div>
                                 )}
 
+                                {item.anoEscolar && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-semibold">
+                                    {item.anoEscolar}
+                                  </span>
+                                )}
                                 <span className="text-slate-500 font-medium">{item.componente}</span>
+                                {item.origemMapeada && areaCN && item.afinidadeArea === areaCN && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                                    Foco em {rotuloAreaCN}
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -1350,12 +2171,21 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
               })()
             )}
 
-            {!carregando && descritores.length === 0 && !erroMsg && !infoHistorica.isFundamental1 && abasDisponiveis.length > 0 && (
-              <p className="text-xs text-slate-500 italic py-2">
-                Nenhum descritor encontrado nesta aba para o componente curricular selecionado (
-                {data.componenteCurricular || "não definido"}).
-              </p>
-            )}
+            {!carregando &&
+              !(modoExibicaoDescritores !== "atual" && carregandoAnterior) &&
+              (modoExibicaoDescritores === "atual"
+                ? descritores.length === 0
+                : modoExibicaoDescritores === "comparacao"
+                  ? descritores.length === 0 && descritoresAnterior.length === 0
+                  : false) &&
+              !erroMsg &&
+              !infoHistorica.isFundamental1 &&
+              abasDisponiveis.length > 0 && (
+                <p className="text-xs text-slate-500 italic py-2">
+                  Nenhum descritor encontrado nesta aba para o componente curricular selecionado (
+                  {data.componenteCurricular || "não definido"}).
+                </p>
+              )}
           </div>
         )}
       </div>

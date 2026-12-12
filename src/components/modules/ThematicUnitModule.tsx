@@ -36,7 +36,8 @@ import {
   vincularProvaPaulistaAosGrupos,
   obterItensProvaPaulistaNaoVinculados,
   formatarLinhaAprendizagemEssencial,
-  formatarGrupoAprendizagemParaTexto,
+  formatarConjuntoAEsParaTexto,
+  consolidarDescritoresUnicosPorPrioridade,
   formatarResumoProvaPaulistaParaCopia,
   formatarResumoBimestreProvaPaulistaParaCopia,
   extrairListaHabilidades,
@@ -45,9 +46,14 @@ import {
 import {
   STORAGE_KEYS,
   obterTodasUrlsCurriculoConfiguradas,
+  obterUrlCurriculoPorSegmento,
+  obterUrlProvaPaulistaPorSegmento,
+  salvarUrlCurriculoPorSegmento,
 } from "../../services/configLinksService";
-
-const STORAGE_CURRICULO_URL_KEY = STORAGE_KEYS.CURRICULO;
+import {
+  extrairSegmentoEscolar,
+  SegmentoEscolar,
+} from "../../services/googleSheetsService";
 
 type FiltroProvaPaulista = "todas" | "avaliadas_pp" | "prioridade_1";
 
@@ -97,10 +103,38 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 }) => {
   const bimesterTitles = getBimesterTitles(data.bimestre);
 
-  // Link da planilha do professor
-  const [urlPlanilha, setUrlPlanilha] = useState<string>(() => {
-    return localStorage.getItem(STORAGE_CURRICULO_URL_KEY) || "";
-  });
+  // Ano, segmento e bimestre selecionados
+  const anoEscolarAtivo =
+    data.anoEscolar || (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
+  const bimestreAtivo = data.bimestre || "";
+  const segmentoAtivo = useMemo<SegmentoEscolar | null>(
+    () => extrairSegmentoEscolar(anoEscolarAtivo),
+    [anoEscolarAtivo]
+  );
+  const segmentoEfetivo: SegmentoEscolar = segmentoAtivo === "em" ? "em" : "ef";
+
+  // Links separados das planilhas de Ensino Fundamental (EF) e Ensino Médio (EM)
+  const [urlPlanilhaEF, setUrlPlanilhaEF] = useState<string>(() =>
+    obterUrlCurriculoPorSegmento("ef")
+  );
+  const [urlPlanilhaEM, setUrlPlanilhaEM] = useState<string>(() =>
+    obterUrlCurriculoPorSegmento("em")
+  );
+  const [feedbackSegmentoSecundario, setFeedbackSegmentoSecundario] = useState<
+    Partial<Record<SegmentoEscolar, string>>
+  >({});
+
+  const urlPlanilha =
+    segmentoAtivo === "em"
+      ? urlPlanilhaEM
+      : segmentoAtivo === "ef"
+        ? urlPlanilhaEF
+        : urlPlanilhaEF || urlPlanilhaEM;
+
+  const [urlProvaPaulistaExtra, setUrlProvaPaulistaExtra] = useState<string>(() =>
+    obterUrlProvaPaulistaPorSegmento(segmentoEfetivo)
+  );
+  const [mostrarInputPPExtra, setMostrarInputPPExtra] = useState<boolean>(false);
   const [planilhaConectada, setPlanilhaConectada] = useState<boolean>(false);
   const [conectandoPlanilha, setConectandoPlanilha] = useState<boolean>(false);
   const [erroMsg, setErroMsg] = useState<string>("");
@@ -126,6 +160,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
   const [copiadoResumo, setCopiadoResumo] = useState<boolean>(false);
   const [copiadoMatrizCompleta, setCopiadoMatrizCompleta] = useState<boolean>(false);
   const [painelAberto, setPainelAberto] = useState<boolean>(true);
+  const [linksPlanilhasAbertos, setLinksPlanilhasAbertos] = useState<boolean>(false);
   const [filtroBusca, setFiltroBusca] = useState<string>("");
   const [filtroPP, setFiltroPP] = useState<FiltroProvaPaulista>("todas");
 
@@ -140,10 +175,10 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
   const requisicaoCurriculoRef = useRef(0);
 
-  // Ano e bimestre selecionados
-  const anoEscolarAtivo =
-    data.anoEscolar || (data.turmas && data.turmas.length > 0 && data.turmas[0].nome ? data.turmas[0].nome : "");
-  const bimestreAtivo = data.bimestre || "";
+  // Atualiza a URL opcional de Prova Paulista quando o segmento ativo mudar
+  useEffect(() => {
+    setUrlProvaPaulistaExtra(obterUrlProvaPaulistaPorSegmento(segmentoEfetivo));
+  }, [segmentoEfetivo]);
 
   const limparDadosCarregados = () => {
     setPlanilhaConectada(false);
@@ -169,23 +204,46 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
   const handleConectarPlanilha = async (
     urlParaConectar?: string,
-    forcarAtualizacao = false
+    forcarAtualizacao = false,
+    segmentoAlvo?: SegmentoEscolar
   ) => {
-    const requisicaoAtual = ++requisicaoCurriculoRef.current;
-    const url = (urlParaConectar ?? urlPlanilha).trim();
-    const componente = data.componenteCurricular.trim();
+    const seg = segmentoAlvo || segmentoEfetivo;
+    const url = (
+      urlParaConectar ?? (seg === "em" ? urlPlanilhaEM : urlPlanilhaEF)
+    ).trim();
 
-    if (!url) {
-      setErroMsg("Por favor, cole o link da sua planilha de Currículo/Conteúdos.");
-      limparDadosCarregados();
+    // Persiste a URL no slot do segmento escolhido (EF ou EM)
+    const chaveSeg = seg === "em" ? STORAGE_KEYS.CURRICULO_EM : STORAGE_KEYS.CURRICULO_EF;
+    const urlSalvaAnterior = (localStorage.getItem(chaveSeg) || "").trim();
+    const ehSegmentoEmUso = seg === segmentoEfetivo || (!segmentoAtivo && Boolean(url));
+
+    if (urlSalvaAnterior !== url || (ehSegmentoEmUso && forcarAtualizacao)) {
+      salvarUrlCurriculoPorSegmento(seg, url, ehSegmentoEmUso);
+    }
+
+    // Se o usuário salvou a planilha do outro segmento (ex.: salvou EM enquanto está planejando EF),
+    // apenas confirma e preserva o carregamento atual da tela sem substituir o segmento ativo
+    if (!ehSegmentoEmUso) {
+      setFeedbackSegmentoSecundario((prev) => ({
+        ...prev,
+        [seg]: url
+          ? `Link de ${seg === "em" ? "Ensino Médio" : "Ensino Fundamental"} salvo! Será usado automaticamente ao selecionar esse segmento na Sessão 1.`
+          : "",
+      }));
       return;
     }
 
-    // Persiste o link assim que informado para que a Identificação descubra as abas Escopo mesmo antes de escolher a disciplina
-    const urlAnterior = localStorage.getItem(STORAGE_CURRICULO_URL_KEY) || "";
-    if (urlAnterior !== url) {
-      localStorage.setItem(STORAGE_CURRICULO_URL_KEY, url);
-      window.dispatchEvent(new Event("storage_links_updated"));
+    const requisicaoAtual = ++requisicaoCurriculoRef.current;
+    const componente = data.componenteCurricular.trim();
+
+    if (!url) {
+      setErroMsg(
+        `Cole o link da planilha de ${
+          seg === "em" ? "Ensino Médio (1ª–3ª Série)" : "Ensino Fundamental (6º–9º Ano)"
+        } no campo correspondente acima.`
+      );
+      limparDadosCarregados();
+      return;
     }
 
     if (!componente) {
@@ -200,6 +258,11 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       setErroMsg("");
       limparDadosCarregados();
 
+      const urlsAlternativas = [
+        ...obterTodasUrlsCurriculoConfiguradas(seg),
+        ...(urlProvaPaulistaExtra.trim() ? [urlProvaPaulistaExtra.trim()] : []),
+      ];
+
       const resultado = await obterCurriculoEscopoDetalhado(
         anoEscolarAtivo,
         bimestreAtivo,
@@ -207,7 +270,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
         componente,
         {
           forcarAtualizacao,
-          urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(),
+          urlsAlternativasProvaPaulista: urlsAlternativas,
         }
       );
       if (requisicaoAtual !== requisicaoCurriculoRef.current) return;
@@ -241,14 +304,15 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       setAnosDisponiveis(resultado.anosDisponiveis);
       setBimestresDisponiveis(resultado.bimestresDisponiveis);
       setPlanilhaConectada(true);
-      localStorage.setItem(STORAGE_CURRICULO_URL_KEY, url);
-      if (
-        /escopo/i.test(resultado.abaUtilizada) ||
-        resultado.provaPaulista?.origem === "aba_prova_paulista"
-      ) {
+      setFeedbackSegmentoSecundario((prev) => ({ ...prev, [seg]: "" }));
+
+      if (/escopo/i.test(resultado.abaUtilizada)) {
+        const chavePPSeg = seg === "em" ? STORAGE_KEYS.CURRICULO_PP_EM : STORAGE_KEYS.CURRICULO_PP_EF;
+        localStorage.setItem(chavePPSeg, url);
         localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, url);
+        setUrlProvaPaulistaExtra(url);
       }
-      if (urlAnterior !== url || forcarAtualizacao) {
+      if (urlSalvaAnterior !== url || forcarAtualizacao) {
         window.dispatchEvent(new Event("storage_links_updated"));
       }
     } catch (err: any) {
@@ -265,18 +329,34 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
   useEffect(() => {
     if (urlPlanilha.trim()) {
-      handleConectarPlanilha(urlPlanilha.trim(), false);
+      handleConectarPlanilha(urlPlanilha.trim(), false, segmentoEfetivo);
+    } else {
+      limparDadosCarregados();
+      setErroMsg("");
     }
-  }, [anoEscolarAtivo, bimestreAtivo, data.componenteCurricular]);
+  }, [anoEscolarAtivo, bimestreAtivo, data.componenteCurricular, segmentoEfetivo]);
 
   // Ouvir atualizações de links (ex: via modal JSON ou troca de disciplina)
   useEffect(() => {
     const handleStorageChange = () => {
-      const novaUrl = localStorage.getItem(STORAGE_CURRICULO_URL_KEY) || "";
-      if (novaUrl !== urlPlanilha) {
-        setUrlPlanilha(novaUrl);
-        if (novaUrl.trim()) {
-          handleConectarPlanilha(novaUrl.trim(), false);
+      const novaEF = obterUrlCurriculoPorSegmento("ef");
+      const novaEM = obterUrlCurriculoPorSegmento("em");
+      const novaPP = obterUrlProvaPaulistaPorSegmento(segmentoEfetivo);
+
+      if (novaEF !== urlPlanilhaEF) setUrlPlanilhaEF(novaEF);
+      if (novaEM !== urlPlanilhaEM) setUrlPlanilhaEM(novaEM);
+      if (novaPP !== urlProvaPaulistaExtra) setUrlProvaPaulistaExtra(novaPP);
+
+      const novaAtiva =
+        segmentoAtivo === "em"
+          ? novaEM
+          : segmentoAtivo === "ef"
+            ? novaEF
+            : novaEF || novaEM;
+
+      if (novaAtiva !== urlPlanilha) {
+        if (novaAtiva.trim()) {
+          handleConectarPlanilha(novaAtiva.trim(), false, segmentoEfetivo);
         } else {
           limparDadosCarregados();
         }
@@ -288,7 +368,17 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       window.removeEventListener("storage_links_updated", handleStorageChange);
       window.removeEventListener("storage", handleStorageChange);
     };
-  }, [urlPlanilha, anoEscolarAtivo, bimestreAtivo, data.componenteCurricular]);
+  }, [
+    urlPlanilhaEF,
+    urlPlanilhaEM,
+    urlPlanilha,
+    urlProvaPaulistaExtra,
+    segmentoAtivo,
+    segmentoEfetivo,
+    anoEscolarAtivo,
+    bimestreAtivo,
+    data.componenteCurricular,
+  ]);
 
   // Sincroniza AEs selecionadas com o texto atual
   useEffect(() => {
@@ -323,20 +413,13 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     setSelecionadasAE(novosIds);
   }, [gruposAE, data.objetosConhecimento]);
 
-  // Formata o conjunto de AEs selecionadas conforme as opções ativas
+  // Formata o conjunto de AEs selecionadas conforme as opções ativas (sem repetição de descritores entre AEs)
   const formatarGruposParaTexto = (
     selecionados: Set<string>,
     opcoes: OpcoesFormatacaoObjetos = opcoesFormatacao
   ): string => {
-    const blocos: string[] = [];
-
-    gruposAE.forEach((g) => {
-      if (selecionados.has(g.id)) {
-        blocos.push(formatarGrupoAprendizagemParaTexto(g, opcoes));
-      }
-    });
-
-    return blocos.join("\n");
+    const gruposSelecionados = gruposAE.filter((g) => selecionados.has(g.id));
+    return formatarConjuntoAEsParaTexto(gruposSelecionados, opcoes);
   };
 
   const abrirModalGrupo = (
@@ -515,20 +598,41 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
     [gruposComPP]
   );
 
-  const totaisPrioridadesBimestre = useMemo(() => {
-    let p1 = 0;
-    let p2 = 0;
-    let p3 = 0;
-    let conteudos = 0;
+  // Detecta se os códigos avaliativos seguem o padrão ENEM / Provão Paulista (H1..H30 / EM) ou SAEB (D1..D37)
+  const ehMatrizEnemProvao = useMemo(() => {
+    let qtdH = 0;
+    let qtdD = 0;
     gruposComPP.forEach((g) => {
       const pp = g.provaPaulista;
       if (!pp) return;
-      p1 += pp.prioridade1.length;
-      p2 += pp.prioridade2.length;
-      p3 += pp.prioridade3.length;
-      conteudos += pp.conteudosAvaliados.length;
+      [...pp.prioridade1, ...pp.prioridade2, ...pp.prioridade3].forEach((d) => {
+        if (!d.codigo) return;
+        if (/^H\d+/i.test(d.codigo)) qtdH++;
+        else if (/^D\d+/i.test(d.codigo)) qtdD++;
+      });
     });
-    return { p1, p2, p3, totalDescritores: p1 + p2 + p3, conteudos };
+    if (qtdH > 0 && qtdH >= qtdD) return true;
+    return /s[eé]rie|\bem\b|ensino\s+m[eé]dio/i.test(anoEscolarAtivo);
+  }, [gruposComPP, anoEscolarAtivo]);
+
+  const totaisPrioridadesBimestre = useMemo(() => {
+    const consolidado = consolidarDescritoresUnicosPorPrioridade(gruposComPP);
+    const conteudosUnicos = new Set<string>();
+    gruposComPP.forEach((g) => {
+      const pp = g.provaPaulista;
+      if (!pp) return;
+      pp.conteudosAvaliados.forEach((c) => {
+        const norm = c.trim().toLowerCase().replace(/\.+$/, "");
+        if (norm) conteudosUnicos.add(norm);
+      });
+    });
+    return {
+      p1: consolidado.prioridade1.length,
+      p2: consolidado.prioridade2.length,
+      p3: consolidado.prioridade3.length,
+      totalDescritores: consolidado.todos.length,
+      conteudos: conteudosUnicos.size,
+    };
   }, [gruposComPP]);
 
   // Filtro de busca + filtros rápidos da Prova Paulista
@@ -737,84 +841,298 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
         {painelAberto && (
           <div className="p-4 space-y-4">
-            {/* Link da Planilha */}
-            <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-              <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
-                {temProvaPaulista
-                  ? "Link da Planilha Google (Escopo + Prova Paulista)"
-                  : "Link da Planilha Google (Escopo Curricular)"}
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
-                  <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
-                    <Link className="w-3.5 h-3.5" />
-                  </div>
-                  <input
-                    type="text"
-                    value={urlPlanilha}
-                    onChange={(e) => {
-                      setUrlPlanilha(e.target.value);
-                      if (planilhaConectada) setPlanilhaConectada(false);
-                    }}
-                    placeholder="Cole aqui o link da planilha (ex: https://docs.google.com/spreadsheets/d/...)"
-                    className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400 font-mono text-[11px]"
-                  />
-                </div>
-
+            {/* Links das Planilhas Google (recolhido por padrão; empilhados um acima do outro quando expandido) */}
+            <div className="space-y-2.5">
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => handleConectarPlanilha(undefined, true)}
-                  disabled={conectandoPlanilha}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white font-semibold rounded-md text-xs transition-colors whitespace-nowrap"
+                  onClick={() => setLinksPlanilhasAbertos((v) => !v)}
+                  className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${conectandoPlanilha ? "animate-spin" : ""}`} />
-                  <span>{conectandoPlanilha ? "Conectando..." : planilhaConectada ? "Atualizar Planilha" : "Conectar Planilha"}</span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Link className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="font-bold text-slate-700 uppercase text-[11px] tracking-wide">
+                      Links das Planilhas (Escopo + Prova Paulista)
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                        segmentoEfetivo === "ef"
+                          ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                          : urlPlanilhaEF.trim()
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-slate-100 text-slate-500 border-slate-200"
+                      }`}
+                    >
+                      EF: {urlPlanilhaEF.trim() ? (segmentoEfetivo === "ef" ? "Ativa" : "Configurada") : "Não configurada"}
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                        segmentoEfetivo === "em"
+                          ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                          : urlPlanilhaEM.trim()
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-slate-100 text-slate-500 border-slate-200"
+                      }`}
+                    >
+                      EM: {urlPlanilhaEM.trim() ? (segmentoEfetivo === "em" ? "Ativa" : "Configurada") : "Não configurada"}
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <span>{linksPlanilhasAbertos ? "Recolher links" : "Expandir links"}</span>
+                    {linksPlanilhasAbertos ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </span>
                 </button>
+
+                {linksPlanilhasAbertos && (
+                  <div className="p-3 pt-2.5 border-t border-slate-200/80 bg-slate-50/50 space-y-2.5">
+                    {/* Card 1: Ensino Fundamental (6º ao 9º Ano) */}
+                    <div
+                      className={`bg-white rounded-lg p-3 space-y-2 border transition-colors ${
+                        segmentoEfetivo === "ef"
+                          ? "border-indigo-300 ring-1 ring-indigo-200/70"
+                          : "border-slate-200"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                          Ensino Fundamental (6º–9º Ano) — Escopo + Prova Paulista
+                        </label>
+                        {segmentoEfetivo === "ef" ? (
+                          <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                            Ativa neste plano
+                          </span>
+                        ) : urlPlanilhaEF.trim() ? (
+                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                            Configurada
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                            <Link className="w-3.5 h-3.5" />
+                          </div>
+                          <input
+                            type="text"
+                            value={urlPlanilhaEF}
+                            onChange={(e) => {
+                              setUrlPlanilhaEF(e.target.value);
+                              if (segmentoEfetivo === "ef" && planilhaConectada) {
+                                setPlanilhaConectada(false);
+                              }
+                            }}
+                            placeholder="Link da planilha do Ensino Fundamental (Escopo + Prova Paulista)"
+                            className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400 font-mono text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleConectarPlanilha(urlPlanilhaEF, true, "ef")}
+                          disabled={conectandoPlanilha && segmentoEfetivo === "ef"}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white font-semibold rounded-md text-xs transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              conectandoPlanilha && segmentoEfetivo === "ef" ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>
+                            {conectandoPlanilha && segmentoEfetivo === "ef"
+                              ? "Conectando..."
+                              : segmentoEfetivo === "ef"
+                                ? planilhaConectada
+                                  ? "Atualizar"
+                                  : "Conectar"
+                                : "Salvar"}
+                          </span>
+                        </button>
+                      </div>
+                      {feedbackSegmentoSecundario.ef && segmentoEfetivo !== "ef" && (
+                        <p className="text-[11px] text-emerald-700 font-medium">
+                          {feedbackSegmentoSecundario.ef}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Card 2: Ensino Médio (1ª à 3ª Série) */}
+                    <div
+                      className={`bg-white rounded-lg p-3 space-y-2 border transition-colors ${
+                        segmentoEfetivo === "em"
+                          ? "border-indigo-300 ring-1 ring-indigo-200/70"
+                          : "border-slate-200"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                          Ensino Médio (1ª–3ª Série) — Escopo + Prova Paulista
+                        </label>
+                        {segmentoEfetivo === "em" ? (
+                          <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                            Ativa neste plano
+                          </span>
+                        ) : urlPlanilhaEM.trim() ? (
+                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                            Configurada
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
+                            <Link className="w-3.5 h-3.5" />
+                          </div>
+                          <input
+                            type="text"
+                            value={urlPlanilhaEM}
+                            onChange={(e) => {
+                              setUrlPlanilhaEM(e.target.value);
+                              if (segmentoEfetivo === "em" && planilhaConectada) {
+                                setPlanilhaConectada(false);
+                              }
+                            }}
+                            placeholder="Link da planilha do Ensino Médio (Escopo + Prova Paulista)"
+                            className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400 font-mono text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleConectarPlanilha(urlPlanilhaEM, true, "em")}
+                          disabled={conectandoPlanilha && segmentoEfetivo === "em"}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white font-semibold rounded-md text-xs transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              conectandoPlanilha && segmentoEfetivo === "em" ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>
+                            {conectandoPlanilha && segmentoEfetivo === "em"
+                              ? "Conectando..."
+                              : segmentoEfetivo === "em"
+                                ? planilhaConectada
+                                  ? "Atualizar"
+                                  : "Conectar"
+                                : "Salvar"}
+                          </span>
+                        </button>
+                      </div>
+                      {feedbackSegmentoSecundario.em && segmentoEfetivo !== "em" && (
+                        <p className="text-[11px] text-emerald-700 font-medium">
+                          {feedbackSegmentoSecundario.em}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Status limpo em linha única */}
+              {/* Status da planilha ativa + vínculo opcional de Prova Paulista separada para o segmento ativo */}
               {planilhaConectada && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-slate-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-slate-700 flex-shrink-0" />
-                    <span>
-                      Aba <strong className="text-slate-800">{abaUtilizada}</strong>
-                      {aulasSemAE.length > 0 ? ` (${aulasSemAE.length} revisão)` : ""}
+                <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-slate-700 flex-shrink-0" />
+                      <span>
+                        Aba <strong className="text-slate-800">{abaUtilizada}</strong>
+                        {aulasSemAE.length > 0 ? ` (${aulasSemAE.length} revisão)` : ""}
+                      </span>
                     </span>
-                  </span>
 
-                  {resumoProvaPaulista && (
-                    <>
-                      <span className="text-slate-300">|</span>
-                      {gruposComPP.length > 0 ? (
-                        <span>
-                          {resumoProvaPaulista.origem === "colunas_escopo" ? (
-                            <>
-                              Matriz Prova Paulista / SARESP:{" "}
-                              <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
-                              ({gruposComPP.length}{" "}
-                              {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"} por aula)
-                            </>
-                          ) : (
-                            <>
-                              Prova Paulista:{" "}
-                              <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
-                              ({resumoProvaPaulista.totalQuestoesProva} questões · {gruposComPP.length}{" "}
-                              {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"})
-                            </>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">
-                          Prova Paulista ({resumoProvaPaulista.abaUtilizada}): sem matriz para{" "}
-                          {anoEscolarAtivo || "este ano"}
-                          {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
-                          {resumoProvaPaulista.anosDisponiveis.length > 0
-                            ? ` (disponível: ${resumoProvaPaulista.anosDisponiveis.join(", ")} · ${resumoProvaPaulista.bimestresDisponiveis.join(", ")})`
-                            : ""}
-                        </span>
-                      )}
-                    </>
+                    {resumoProvaPaulista && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        {gruposComPP.length > 0 ? (
+                          <span>
+                            {resumoProvaPaulista.origem === "colunas_escopo" ? (
+                              <>
+                                Descritores na aba{" "}
+                                <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
+                                ({gruposComPP.length}{" "}
+                                {gruposComPP.length === 1 ? "AE" : "AEs"} · sem aba Prova Paulista nesta planilha)
+                              </>
+                            ) : (
+                              <>
+                                Prova Paulista:{" "}
+                                <strong className="text-slate-800">{resumoProvaPaulista.abaUtilizada}</strong>{" "}
+                                ({resumoProvaPaulista.totalQuestoesProva} questões · {gruposComPP.length}{" "}
+                                {gruposComPP.length === 1 ? "AE vinculada" : "AEs vinculadas"})
+                              </>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">
+                            Prova Paulista ({resumoProvaPaulista.abaUtilizada}): sem matriz para{" "}
+                            {anoEscolarAtivo || "este ano"}
+                            {bimestreAtivo ? ` · ${bimestreAtivo}` : ""}
+                            {resumoProvaPaulista.anosDisponiveis.length > 0
+                              ? ` (disponível: ${resumoProvaPaulista.anosDisponiveis.join(", ")} · ${resumoProvaPaulista.bimestresDisponiveis.join(", ")})`
+                              : ""}
+                          </span>
+                        )}
+                      </>
+                    )}
+
+                    {resumoProvaPaulista?.origem !== "aba_prova_paulista" && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setMostrarInputPPExtra((v) => !v)}
+                          className="text-indigo-700 hover:text-indigo-900 font-semibold underline underline-offset-2"
+                        >
+                          {mostrarInputPPExtra
+                            ? "Ocultar link da Prova Paulista"
+                            : urlProvaPaulistaExtra.trim() && urlProvaPaulistaExtra.trim() !== urlPlanilha.trim()
+                              ? "Alterar planilha da Prova Paulista"
+                              : "+ Vincular planilha da Prova Paulista"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Campo opcional para vincular uma planilha separada que contenha as abas Prova Paulista-(Disciplina) */}
+                  {mostrarInputPPExtra && (
+                    <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                      <label className="block text-[10.5px] font-semibold text-slate-600">
+                        Link da planilha com abas &ldquo;Prova Paulista-(Disciplina)&rdquo; —{" "}
+                        {segmentoEfetivo === "em" ? "Ensino Médio" : "Ensino Fundamental"} (opcional)
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={urlProvaPaulistaExtra}
+                          onChange={(e) => setUrlProvaPaulistaExtra(e.target.value)}
+                          placeholder="Cole aqui o link da planilha que contém as abas Prova Paulista-..."
+                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={conectandoPlanilha}
+                          onClick={() => {
+                            const limpa = urlProvaPaulistaExtra.trim();
+                            const chavePPSeg =
+                              segmentoEfetivo === "em"
+                                ? STORAGE_KEYS.CURRICULO_PP_EM
+                                : STORAGE_KEYS.CURRICULO_PP_EF;
+                            if (limpa) {
+                              localStorage.setItem(chavePPSeg, limpa);
+                              localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, limpa);
+                            } else {
+                              localStorage.removeItem(chavePPSeg);
+                            }
+                            window.dispatchEvent(new Event("storage_links_updated"));
+                            handleConectarPlanilha(undefined, true, segmentoEfetivo);
+                          }}
+                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-400 text-white rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors"
+                        >
+                          Vincular Prova Paulista
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -1191,7 +1509,9 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                               </span>
                             ) : gruposComPP.length > 0 ? (
                               <span className="text-slate-400 px-1">
-                                Fora da Prova Paulista
+                                {resumoProvaPaulista?.origem === "colunas_escopo"
+                                  ? "Sem descritor na coluna"
+                                  : "Fora da Prova Paulista"}
                               </span>
                             ) : null}
 
@@ -1544,14 +1864,25 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                       </>
                     )
                   ) : temProvaPaulista ? (
-                    <>
-                      <p className="text-xs font-semibold text-slate-600">
-                        Não avaliada nesta prova
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Sem questões atribuídas na matriz ativa
-                      </p>
-                    </>
+                    resumoProvaPaulista?.origem === "colunas_escopo" ? (
+                      <>
+                        <p className="text-xs font-semibold text-slate-600">
+                          Sem descritor nesta AE
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Planilha ativa sem aba Prova Paulista
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-semibold text-slate-600">
+                          Não avaliada nesta prova
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Sem questões atribuídas na matriz ativa
+                        </p>
+                      </>
+                    )
                   ) : temAbaProvaPaulista && resumoProvaPaulista ? (
                     <>
                       <p className="text-xs font-semibold text-slate-600">
@@ -1576,14 +1907,24 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                 {/* Bloco 3: Foco Avaliativo (Descritores ou Conteúdos Avaliados) */}
                 <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                    {descritoresModal.length > 0 ? "Descritores SAEB" : "Foco Avaliativo"}
+                    {descritoresModal.length > 0
+                      ? ehMatrizEnemProvao
+                        ? "Habilidades ENEM / Provão"
+                        : "Descritores SAEB"
+                      : "Foco Avaliativo"}
                   </p>
                   {grupoDetalhes.provaPaulista ? (
                     descritoresModal.length > 0 ? (
                       <>
                         <p className="text-xs font-bold text-slate-900">
                           {descritoresModal.length}{" "}
-                          {descritoresModal.length === 1 ? "descritor vinculado" : "descritores vinculados"}
+                          {ehMatrizEnemProvao
+                            ? descritoresModal.length === 1
+                              ? "habilidade vinculada"
+                              : "habilidades vinculadas"
+                            : descritoresModal.length === 1
+                              ? "descritor vinculado"
+                              : "descritores vinculados"}
                         </p>
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
                           {grupoDetalhes.provaPaulista.prioridade1.length > 0 && (
@@ -1696,17 +2037,21 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
               >
                 {/* Coluna Esquerda: Matriz da Prova Paulista (Descritores P1/P2/P3 + Conteúdos Avaliados interativos) */}
                 {grupoDetalhes.provaPaulista && (
-                  <aside className="lg:col-span-5 lg:sticky lg:top-0 space-y-4">
+                  <aside className="lg:col-span-5 space-y-4">
                     {/* Bloco de Descritores (renderizado no topo quando a disciplina possui P1/P2/P3) */}
                     {descritoresModal.length > 0 && (
                       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                           <div>
                             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
-                              Descritores da Prova Paulista ({descritoresModal.length})
+                              {ehMatrizEnemProvao
+                                ? `Habilidades Prioritárias ENEM / Provão (${descritoresModal.length})`
+                                : `Descritores da Prova Paulista (${descritoresModal.length})`}
                             </h3>
                             <p className="text-[11px] text-slate-500 mt-0.5">
-                              Clique em um descritor para filtrar as aulas do Escopo ao lado
+                              {ehMatrizEnemProvao
+                                ? "Clique em uma habilidade para filtrar as aulas do Escopo ao lado"
+                                : "Clique em um descritor para filtrar as aulas do Escopo ao lado"}
                             </p>
                           </div>
                           {descritorModalSelecionado && (
@@ -2380,12 +2725,17 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
 
                 <div className="px-3 py-2 bg-slate-50/80 border border-slate-200/80 rounded-lg space-y-0.5">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                    {temDescritoresPP ? "Descritores SAEB" : "Conteúdos Avaliados"}
+                    {temDescritoresPP
+                      ? ehMatrizEnemProvao
+                        ? "Habilidades ENEM / Provão"
+                        : "Descritores SAEB"
+                      : "Conteúdos Avaliados"}
                   </p>
                   {temDescritoresPP ? (
                     <>
                       <p className="text-xs font-bold text-slate-900">
-                        {totaisPrioridadesBimestre.totalDescritores} descritores no bimestre
+                        {totaisPrioridadesBimestre.totalDescritores}{" "}
+                        {ehMatrizEnemProvao ? "habilidades no bimestre" : "descritores no bimestre"}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
                         <span className="inline-flex items-center gap-1">

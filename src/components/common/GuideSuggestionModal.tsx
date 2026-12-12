@@ -291,10 +291,25 @@ export const GuideSuggestionModal: React.FC<GuideSuggestionModalProps> = ({
                       }
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-sky-500"
                     >
-                      <option value="conteudo">Distribuir Conteúdo da Aula</option>
-                      <option value="aprendizagemEssencial">Distribuir Aprendizagem Essencial</option>
-                      <option value="habilidades">Distribuir Habilidades</option>
-                      <option value="objetivos">Distribuir Objetivos</option>
+                      <optgroup label="Escopo Curricular">
+                        <option value="tituloConteudo">Título + Conteúdo da Aula (Recomendado)</option>
+                        <option value="tituloAula">Somente Título da Aula (enxuto)</option>
+                        <option value="conteudo">Conteúdo da Aula (detalhado)</option>
+                        <option value="objetivos">Objetivos de Aprendizagem</option>
+                        <option value="habilidades">Habilidades (BNCC / Currículo)</option>
+                      </optgroup>
+                      <optgroup label="Aprendizagens Essenciais">
+                        <option value="blocosAE">Blocos de Aprendizagem Essencial (sem repetição)</option>
+                        <option value="aprendizagemEssencial">Aprendizagem Essencial (por aula)</option>
+                      </optgroup>
+                      <optgroup label="Foco Avaliativo">
+                        <option value="conteudoComProvaPaulista">Conteúdo + Foco Prova Paulista / ENEM</option>
+                        <option value="descritorSaresp">Descritores Prova Paulista / ENEM / SARESP</option>
+                        <option value="conteudosAvaliadosPP">Conteúdos Avaliados na Prova Paulista</option>
+                      </optgroup>
+                      <optgroup label="Plano Atual">
+                        <option value="objetosSecao3">Objetos Selecionados na Seção 3</option>
+                      </optgroup>
                     </select>
                   </div>
 

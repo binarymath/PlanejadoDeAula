@@ -1,10 +1,24 @@
 import { LessonPlanState, initialLessonPlanState } from "../types/lessonPlan";
 import { urlParaBase64 } from "../utils/imageHelper";
-import { limparNomeComponente, normalizarTexto } from "./googleSheetsService";
+import {
+  limparNomeComponente,
+  normalizarTexto,
+  SegmentoEscolar,
+} from "./googleSheetsService";
+import { obterChaveCanonicaDisciplina } from "./curriculumService";
 
 export interface PlanilhasLinksConfig {
   recuperacaoDiagnostica?: string;
   recuperacaoDiagnosticaAnterior?: string;
+  recuperacaoDiagnosticaEF?: string;
+  recuperacaoDiagnosticaAnteriorEF?: string;
+  recuperacaoDiagnosticaEM?: string;
+  recuperacaoDiagnosticaAnteriorEM?: string;
+  curriculoEF?: string;
+  curriculoEM?: string;
+  curriculoProvaPaulistaEF?: string;
+  curriculoProvaPaulistaEM?: string;
+  curriculoEscopo?: string;
   socioemocionais?: string;
   metodologias?: string;
   avaliacao?: string;
@@ -37,7 +51,15 @@ export const STORAGE_KEYS = {
   DADOS_AULA: "planejador_aula_dados_v1",
   DIAGNOSTICO: "planejador_url_planilha_diagnostico",
   DIAGNOSTICO_ANTERIOR: "planejador_url_planilha_diagnostico_anterior",
+  DIAGNOSTICO_EF: "planejador_url_planilha_diagnostico_ef",
+  DIAGNOSTICO_ANTERIOR_EF: "planejador_url_planilha_diagnostico_anterior_ef",
+  DIAGNOSTICO_EM: "planejador_url_planilha_diagnostico_em",
+  DIAGNOSTICO_ANTERIOR_EM: "planejador_url_planilha_diagnostico_anterior_em",
   CURRICULO: "planejador_url_planilha_curriculo",
+  CURRICULO_EF: "planejador_url_planilha_curriculo_ef",
+  CURRICULO_EM: "planejador_url_planilha_curriculo_em",
+  CURRICULO_PP_EF: "planejador_url_planilha_curriculo_pp_ef",
+  CURRICULO_PP_EM: "planejador_url_planilha_curriculo_pp_em",
   CURRICULO_ESCOPO: "planejador_url_planilha_curriculo_escopo",
   SOCIOEMOCIONAL: "planejador_url_planilha_socioemocional",
   METODOLOGIAS: "planejador_url_planilha_metodologias",
@@ -46,13 +68,60 @@ export const STORAGE_KEYS = {
 };
 
 /**
- * Retorna todas as URLs únicas de planilhas de currículo/escopo disponíveis
- * (URL ativa, URL de Escopo memorizada e URLs cadastradas em planilhas.disciplinas).
+ * Retorna as URLs de diagnóstico (Ano Atual e Ano Anterior) para o segmento especificado ("ef" ou "em"),
+ * mantendo retrocompatibilidade com as chaves legadas (DIAGNOSTICO / DIAGNOSTICO_ANTERIOR).
  */
-export function obterTodasUrlsCurriculoConfiguradas(): string[] {
+export function obterUrlsDiagnosticoPorSegmento(segmento: SegmentoEscolar | null): {
+  urlAtual: string;
+  urlAnterior: string;
+  urlAtualOutroSegmento: string;
+  urlAnteriorOutroSegmento: string;
+} {
+  const atualEF = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EF) || "").trim();
+  const anteriorEF = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EF) || "").trim();
+  const atualEM = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EM) || "").trim();
+  const anteriorEM = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EM) || "").trim();
+  const atualLegado = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "").trim();
+  const anteriorLegado = (localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR) || "").trim();
+
+  if (segmento === "ef") {
+    const urlAtual = atualEF || (atualLegado && atualLegado !== atualEM ? atualLegado : "");
+    const urlAnterior =
+      anteriorEF || (anteriorLegado && anteriorLegado !== anteriorEM ? anteriorLegado : "");
+    return {
+      urlAtual,
+      urlAnterior,
+      urlAtualOutroSegmento: atualEM,
+      urlAnteriorOutroSegmento: anteriorEM,
+    };
+  }
+
+  if (segmento === "em") {
+    const urlAtual = atualEM || (atualLegado && atualLegado !== atualEF ? atualLegado : "");
+    const urlAnterior =
+      anteriorEM || (anteriorLegado && anteriorLegado !== anteriorEF ? anteriorLegado : "");
+    return {
+      urlAtual,
+      urlAnterior,
+      urlAtualOutroSegmento: atualEF || atualLegado,
+      urlAnteriorOutroSegmento: anteriorEF || anteriorLegado,
+    };
+  }
+
+  return {
+    urlAtual: atualLegado || atualEF || atualEM,
+    urlAnterior: anteriorLegado || anteriorEF || anteriorEM,
+    urlAtualOutroSegmento: atualEF && atualEM ? atualEM : "",
+    urlAnteriorOutroSegmento: anteriorEF && anteriorEM ? anteriorEM : "",
+  };
+}
+
+/**
+ * Retorna todas as URLs únicas de planilhas diagnósticas configuradas (EF, EM e legado)
+ */
+export function obterTodasUrlsDiagnosticoConfiguradas(): string[] {
   const urls: string[] = [];
   const vistas = new Set<string>();
-
   const adicionar = (raw?: string | null) => {
     const limpa = (raw || "").trim();
     if (!limpa || vistas.has(limpa)) return;
@@ -60,10 +129,130 @@ export function obterTodasUrlsCurriculoConfiguradas(): string[] {
     urls.push(limpa);
   };
 
-  adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO));
-  adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO));
+  adicionar(localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EF));
+  adicionar(localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EM));
+  adicionar(localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO));
+  return urls;
+}
+
+/**
+ * Retorna a URL da planilha de Currículo (Escopo + Prova Paulista) correspondente ao segmento ativo ("ef" ou "em"),
+ * sem misturar links do Ensino Fundamental com o Ensino Médio.
+ */
+export function obterUrlCurriculoPorSegmento(segmento: SegmentoEscolar | null): string {
+  const ef = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EF) || "").trim();
+  const em = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EM) || "").trim();
+  const legado = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+
+  if (segmento === "ef") {
+    if (ef) return ef;
+    if (legado && legado !== em) return legado;
+    return "";
+  }
+
+  if (segmento === "em") {
+    if (em) return em;
+    if (legado && legado !== ef) return legado;
+    return "";
+  }
+
+  return legado || ef || em || "";
+}
+
+/**
+ * Retorna a URL opcional de planilha secundária da Prova Paulista para o segmento ativo ("ef" ou "em")
+ */
+export function obterUrlProvaPaulistaPorSegmento(segmento: SegmentoEscolar | null): string {
+  const ppEF = (localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EF) || "").trim();
+  const ppEM = (localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EM) || "").trim();
+  const legado = (localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO) || "").trim();
+  const curEF = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EF) || "").trim();
+  const curEM = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EM) || "").trim();
+
+  if (segmento === "ef") {
+    if (ppEF) return ppEF;
+    if (legado && legado !== curEM && legado !== ppEM) return legado;
+    return "";
+  }
+
+  if (segmento === "em") {
+    if (ppEM) return ppEM;
+    if (legado && legado !== curEF && legado !== ppEF) return legado;
+    return "";
+  }
+
+  return legado || ppEF || ppEM || "";
+}
+
+/**
+ * Salva a URL da planilha de Currículo para um segmento específico ("ef" ou "em") e dispara sincronização global.
+ */
+export function salvarUrlCurriculoPorSegmento(
+  segmento: SegmentoEscolar,
+  url: string,
+  atualizarLegado = false
+): void {
+  const limpa = (url || "").trim();
+  const chave = segmento === "em" ? STORAGE_KEYS.CURRICULO_EM : STORAGE_KEYS.CURRICULO_EF;
+  if (limpa) {
+    localStorage.setItem(chave, limpa);
+    if (atualizarLegado) {
+      localStorage.setItem(STORAGE_KEYS.CURRICULO, limpa);
+    }
+  } else {
+    localStorage.removeItem(chave);
+  }
+  window.dispatchEvent(new Event("storage_links_updated"));
+}
+
+/**
+ * Retorna todas as URLs únicas de planilhas de currículo/escopo disponíveis.
+ * Quando um segmento ("ef" ou "em") é informado, restringe às URLs compatíveis com esse segmento
+ * para evitar cruzar Prova Paulista do EF com Escopo do EM (e vice-versa).
+ */
+export function obterTodasUrlsCurriculoConfiguradas(segmento?: SegmentoEscolar | null): string[] {
+  const urls: string[] = [];
+  const vistas = new Set<string>();
+
+  const curEF = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EF) || "").trim();
+  const curEM = (localStorage.getItem(STORAGE_KEYS.CURRICULO_EM) || "").trim();
+  const ppEF = (localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EF) || "").trim();
+  const ppEM = (localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EM) || "").trim();
+
+  const adicionar = (raw?: string | null) => {
+    const limpa = (raw || "").trim();
+    if (!limpa || vistas.has(limpa)) return;
+    if (segmento === "ef" && ((curEM && limpa === curEM) || (ppEM && limpa === ppEM))) return;
+    if (segmento === "em" && ((curEF && limpa === curEF) || (ppEF && limpa === ppEF))) return;
+    vistas.add(limpa);
+    urls.push(limpa);
+  };
+
+  if (segmento === "ef") {
+    adicionar(curEF);
+    adicionar(ppEF);
+    adicionar(obterUrlCurriculoPorSegmento("ef"));
+    adicionar(obterUrlProvaPaulistaPorSegmento("ef"));
+  } else if (segmento === "em") {
+    adicionar(curEM);
+    adicionar(ppEM);
+    adicionar(obterUrlCurriculoPorSegmento("em"));
+    adicionar(obterUrlProvaPaulistaPorSegmento("em"));
+  } else {
+    adicionar(curEF);
+    adicionar(curEM);
+    adicionar(ppEF);
+    adicionar(ppEM);
+    adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO));
+    adicionar(localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO));
+  }
 
   const config = obterConfiguracaoLinks();
+  if (!segmento) {
+    adicionar(config?.planilhas?.curriculoEF);
+    adicionar(config?.planilhas?.curriculoEM);
+    adicionar(config?.planilhas?.curriculoEscopo);
+  }
   const discObj: Record<string, string> =
     (config?.planilhas?.disciplinas as Record<string, string>) ||
     ((config as any)?.disciplinas as Record<string, string>) ||
@@ -148,13 +337,28 @@ export function fundirDisciplinas(
 }
 
 /**
- * Retorna os nomes das disciplinas cadastradas em 'planilhas.disciplinas'
+ * Retorna os nomes das disciplinas cadastradas em 'planilhas.disciplinas' (ou formatos legados do JSON)
  */
 export function obterDisciplinasCadastradas(): string[] {
   const config = obterConfiguracaoLinks();
-  const disciplinasObj = config?.planilhas?.disciplinas || (config as any)?.disciplinas;
-  if (!disciplinasObj) return [];
-  return Object.keys(disciplinasObj).filter((d) => d.trim().length > 0);
+  const fontes = [
+    config?.planilhas?.disciplinas,
+    (config as any)?.planilhasGerais?.disciplinas,
+    (config as any)?.disciplinas,
+  ];
+  const vistas = new Set<string>();
+  const lista: string[] = [];
+  fontes.forEach((obj) => {
+    if (!obj || typeof obj !== "object") return;
+    Object.keys(obj).forEach((d) => {
+      const limpo = d.trim();
+      if (limpo && !vistas.has(limpo)) {
+        vistas.add(limpo);
+        lista.push(d);
+      }
+    });
+  });
+  return lista;
 }
 
 /**
@@ -219,29 +423,101 @@ export function cadastrarNovaDisciplina(nomeDisciplina: string, urlPlanilhaCurri
   window.dispatchEvent(new Event("storage_links_updated"));
 }
 
+function limparSufixoRotuloDisciplina(nome: string): string {
+  return limparNomeComponente(
+    (nome || "").replace(/\s*\(\s*(?:oficial|vinculada|sistema|planilha)\s*\)\s*$/i, "").trim()
+  );
+}
+
 /**
- * Remove uma disciplina do arquivo de configuração do sistema
+ * Remove uma disciplina do arquivo de configuração do sistema (cobre planilhas.disciplinas e formatos legados)
  */
 export function removerDisciplinaCadastrada(nomeDisciplina: string): void {
-  const nomeLimpo = limparNomeComponente(nomeDisciplina.trim());
-  if (!nomeLimpo) return;
+  const nomeBruto = (nomeDisciplina || "").trim();
+  const nomeLimpo = limparSufixoRotuloDisciplina(nomeBruto);
+  if (!nomeBruto && !nomeLimpo) return;
 
   const configAtual = obterConfiguracaoLinks();
-  if (!configAtual || !configAtual.planilhas || !configAtual.planilhas.disciplinas) return;
+  if (!configAtual || typeof configAtual !== "object") return;
 
-  const discMap: Record<string, string> = { ...(configAtual.planilhas.disciplinas as Record<string, string>) };
-  const chaveAlvo = normalizarTexto(nomeLimpo);
+  const chaveAlvoNorm = normalizarTexto(nomeLimpo);
+  const chaveAlvoCanonica = obterChaveCanonicaDisciplina(nomeLimpo);
+  const urlsRemovidas = new Set<string>();
 
-  // Remove todas as chaves que correspondam ao nome normalizado (ex: "Matemática", "Matemática - 2700")
-  for (const k of Object.keys(discMap)) {
-    if (normalizarTexto(limparNomeComponente(k)) === chaveAlvo) {
-      delete discMap[k];
+  const limparObjetoDisciplinas = (obj: Record<string, string> | undefined): Record<string, string> | undefined => {
+    if (!obj || typeof obj !== "object") return obj;
+    const novoMapa: Record<string, string> = { ...obj };
+    for (const k of Object.keys(novoMapa)) {
+      const kLimpo = limparSufixoRotuloDisciplina(k);
+      const kNorm = normalizarTexto(kLimpo);
+      const kCanonica = obterChaveCanonicaDisciplina(kLimpo);
+
+      const corresponde =
+        k === nomeBruto ||
+        k.trim() === nomeBruto ||
+        (Boolean(chaveAlvoNorm) && kNorm === chaveAlvoNorm) ||
+        (Boolean(chaveAlvoCanonica) && kCanonica === chaveAlvoCanonica);
+
+      if (corresponde) {
+        if (typeof novoMapa[k] === "string" && novoMapa[k].trim()) {
+          urlsRemovidas.add(novoMapa[k].trim());
+        }
+        delete novoMapa[k];
+      }
     }
+    return novoMapa;
+  };
+
+  if (configAtual.planilhas && configAtual.planilhas.disciplinas) {
+    configAtual.planilhas.disciplinas = limparObjetoDisciplinas(
+      configAtual.planilhas.disciplinas as Record<string, string>
+    );
+  }
+  if ((configAtual as any).planilhasGerais?.disciplinas) {
+    (configAtual as any).planilhasGerais.disciplinas = limparObjetoDisciplinas(
+      (configAtual as any).planilhasGerais.disciplinas
+    );
+  }
+  if ((configAtual as any).disciplinas) {
+    (configAtual as any).disciplinas = limparObjetoDisciplinas((configAtual as any).disciplinas);
   }
 
-  configAtual.planilhas.disciplinas = discMap;
+  localStorage.setItem(STORAGE_KEYS.CONFIG_JSON, JSON.stringify(configAtual, null, 2));
+
+  // Se o link ativo do currículo pertencia exclusivamente à disciplina vinculada removida e há uma planilha de Escopo memorizada, restaura-a
+  const urlCurriculoAtual = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+  const urlEscopoSalva = (localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO) || "").trim();
+  if (urlCurriculoAtual && urlsRemovidas.has(urlCurriculoAtual) && urlEscopoSalva && urlEscopoSalva !== urlCurriculoAtual) {
+    localStorage.setItem(STORAGE_KEYS.CURRICULO, urlEscopoSalva);
+  }
+
+  window.dispatchEvent(new Event("storage_links_updated"));
+}
+
+/**
+ * Remove todas as disciplinas vinculadas salvas no JSON do sistema
+ */
+export function removerTodasDisciplinasCadastradas(): void {
+  const configAtual = obterConfiguracaoLinks();
+  if (!configAtual || typeof configAtual !== "object") return;
+
+  if (configAtual.planilhas) {
+    configAtual.planilhas.disciplinas = {};
+  }
+  if ((configAtual as any).planilhasGerais?.disciplinas) {
+    (configAtual as any).planilhasGerais.disciplinas = {};
+  }
+  if ((configAtual as any).disciplinas) {
+    (configAtual as any).disciplinas = {};
+  }
 
   localStorage.setItem(STORAGE_KEYS.CONFIG_JSON, JSON.stringify(configAtual, null, 2));
+
+  const urlEscopoSalva = (localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO) || "").trim();
+  if (urlEscopoSalva) {
+    localStorage.setItem(STORAGE_KEYS.CURRICULO, urlEscopoSalva);
+  }
+
   window.dispatchEvent(new Event("storage_links_updated"));
 }
 
@@ -264,6 +540,15 @@ export function gerarBackupCompleto(dadosAtuais: LessonPlanState): BackupComplet
     planilhas: {
       recuperacaoDiagnostica: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO) || "",
       recuperacaoDiagnosticaAnterior: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR) || "",
+      recuperacaoDiagnosticaEF: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EF) || "",
+      recuperacaoDiagnosticaAnteriorEF: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EF) || "",
+      recuperacaoDiagnosticaEM: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_EM) || "",
+      recuperacaoDiagnosticaAnteriorEM: localStorage.getItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EM) || "",
+      curriculoEF: localStorage.getItem(STORAGE_KEYS.CURRICULO_EF) || "",
+      curriculoEM: localStorage.getItem(STORAGE_KEYS.CURRICULO_EM) || "",
+      curriculoProvaPaulistaEF: localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EF) || "",
+      curriculoProvaPaulistaEM: localStorage.getItem(STORAGE_KEYS.CURRICULO_PP_EM) || "",
+      curriculoEscopo: localStorage.getItem(STORAGE_KEYS.CURRICULO_ESCOPO) || "",
       socioemocionais: localStorage.getItem(STORAGE_KEYS.SOCIOEMOCIONAL) || "",
       metodologias: localStorage.getItem(STORAGE_KEYS.METODOLOGIAS) || "",
       avaliacao: localStorage.getItem(STORAGE_KEYS.AVALIACAO) || "",
@@ -288,14 +573,33 @@ export function restaurarBackupCompleto(
   // 1. Salva a configuração JSON
   localStorage.setItem(STORAGE_KEYS.CONFIG_JSON, JSON.stringify(backup, null, 2));
 
-  // 2. Extrai e salva links de planilhas
+  // 2. Extrai e salva links de planilhas (incluindo campos separados EF e EM + retrocompatibilidade)
   const planilhas = backup.planilhas || backup.planilhasGerais;
   if (planilhas) {
+    const salvarOuLimpar = (chave: string, valor?: string) => {
+      if (typeof valor !== "string") return;
+      const limpo = valor.trim();
+      if (limpo) localStorage.setItem(chave, limpo);
+      else localStorage.removeItem(chave);
+    };
+
     if (planilhas.recuperacaoDiagnostica) {
       localStorage.setItem(STORAGE_KEYS.DIAGNOSTICO, planilhas.recuperacaoDiagnostica.trim());
     }
     if (planilhas.recuperacaoDiagnosticaAnterior) {
       localStorage.setItem(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR, planilhas.recuperacaoDiagnosticaAnterior.trim());
+    }
+    salvarOuLimpar(STORAGE_KEYS.DIAGNOSTICO_EF, planilhas.recuperacaoDiagnosticaEF);
+    salvarOuLimpar(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EF, planilhas.recuperacaoDiagnosticaAnteriorEF);
+    salvarOuLimpar(STORAGE_KEYS.DIAGNOSTICO_EM, planilhas.recuperacaoDiagnosticaEM);
+    salvarOuLimpar(STORAGE_KEYS.DIAGNOSTICO_ANTERIOR_EM, planilhas.recuperacaoDiagnosticaAnteriorEM);
+    salvarOuLimpar(STORAGE_KEYS.CURRICULO_EF, planilhas.curriculoEF);
+    salvarOuLimpar(STORAGE_KEYS.CURRICULO_EM, planilhas.curriculoEM);
+    salvarOuLimpar(STORAGE_KEYS.CURRICULO_PP_EF, planilhas.curriculoProvaPaulistaEF);
+    salvarOuLimpar(STORAGE_KEYS.CURRICULO_PP_EM, planilhas.curriculoProvaPaulistaEM);
+
+    if (planilhas.curriculoEscopo) {
+      localStorage.setItem(STORAGE_KEYS.CURRICULO_ESCOPO, planilhas.curriculoEscopo.trim());
     }
     if (planilhas.socioemocionais) {
       localStorage.setItem(STORAGE_KEYS.SOCIOEMOCIONAL, planilhas.socioemocionais.trim());

@@ -2,47 +2,15 @@ import { GoogleGenAI } from "@google/genai";
 import { AulaCurriculoItem, ResumoProvaPaulista } from "./curriculumService";
 import { SemanaCronogramaInfo } from "../utils/scheduleHelper";
 import { LessonPlanState } from "../types/lessonPlan";
+import {
+  ColunaCurriculoOpcao,
+  ColunaCurriculoConfig,
+  COLUNAS_CURRICULO_DISPONIVEIS,
+  resolverOpcoesConteudoCronograma,
+} from "./scheduleContentService";
 
-export type ColunaCurriculoOpcao =
-  | "conteudo"
-  | "aprendizagemEssencial"
-  | "habilidades"
-  | "objetivos"
-  | "descritorSaresp";
-
-export interface ColunaCurriculoConfig {
-  id: ColunaCurriculoOpcao;
-  label: string;
-  descricao: string;
-}
-
-export const COLUNAS_CURRICULO_DISPONIVEIS: ColunaCurriculoConfig[] = [
-  {
-    id: "conteudo",
-    label: "Conteúdo da Aula",
-    descricao: "Tópicos de aula específicos (ex: 'Procedimentos de adição com números naturais').",
-  },
-  {
-    id: "aprendizagemEssencial",
-    label: "Aprendizagem Essencial",
-    descricao: "Macro-habilidade formativa (ex: '[AE1]: Compor e decompor números naturais...').",
-  },
-  {
-    id: "habilidades",
-    label: "Habilidades (BNCC/Currículo)",
-    descricao: "Códigos oficiais das habilidades (ex: 'EF06MA01, EF06MA02').",
-  },
-  {
-    id: "objetivos",
-    label: "Objetivos de Aprendizagem",
-    descricao: "Detalhamento das metas de aprendizagem de cada aula.",
-  },
-  {
-    id: "descritorSaresp",
-    label: "Descritor SARESP",
-    descricao: "Foco avaliativo das avaliações externas.",
-  },
-];
+export type { ColunaCurriculoOpcao, ColunaCurriculoConfig };
+export { COLUNAS_CURRICULO_DISPONIVEIS };
 
 export type TipoAvaliacaoOficial =
   | "Prova Paulista"
@@ -183,20 +151,28 @@ export async function conversarComGeminiCronograma(params: {
 
   const ai = new GoogleGenAI({ apiKey });
 
-  // 1. Extrair os valores da coluna selecionada mantendo a numeração de TODAS as aulas
-  const itensColuna = aulasCurriculo
-    .map((a, idx) => {
-      let val = "";
-      if (colunaEscolhida === "conteudo") val = a.conteudo;
-      else if (colunaEscolhida === "aprendizagemEssencial") val = a.aprendizagemEssencial;
-      else if (colunaEscolhida === "habilidades") val = a.habilidades;
-      else if (colunaEscolhida === "objetivos") val = a.objetivos;
-      else if (colunaEscolhida === "descritorSaresp") val = a.descritorSaresp;
-      const numAula = a.aula || idx + 1;
-      return `Aula ${numAula}: ${(val || a.conteudo || "").trim()}`;
-    })
-    .filter((v) => !v.endsWith(": "))
-    .slice(0, 60);
+  // 1. Extrair os valores da opção selecionada usando o resolvedor centralizado (Escopo + Prova Paulista/ENEM + Seção 3)
+  const opcoesResolvidas = resolverOpcoesConteudoCronograma({
+    aulasCurriculo,
+    provaPaulista,
+    anoEscolar: plano.anoEscolar,
+    objetosConhecimento: plano.objetosConhecimento,
+    aprendizagensNaoConsolidadas: plano.aprendizagensNaoConsolidadas,
+  });
+  const opcaoAtiva = opcoesResolvidas.find((o) => o.id === colunaEscolhida);
+  const labelOpcaoAtiva = opcaoAtiva?.label || colunaEscolhida;
+
+  const itensColuna = (
+    opcaoAtiva && opcaoAtiva.itens.length > 0
+      ? opcaoAtiva.itens.map((i) => i.texto)
+      : aulasCurriculo
+          .map((a, idx) => {
+            const numAula = a.aula || idx + 1;
+            const texto = (a.conteudo || a.tituloAula || "").trim();
+            return texto ? `Aula ${numAula}: ${texto}` : "";
+          })
+          .filter(Boolean)
+  ).slice(0, 60);
 
   // 2. Organiza as semanas por fase caso o marco de avaliação esteja ativo
   const usarMarco = Boolean(
@@ -299,7 +275,7 @@ O professor está organizando o Cronograma Escolar do:
 - Componente Curricular: ${plano.componenteCurricular || "Matemática"}
 - Carga de aulas semanais calculadas: ${plano.aulasPrevistas || "Conforme grade"}
 
-DADOS EXTRAÍDOS DA PLANILHA OFICIAL DE OBJETOS DE CONHECIMENTO (Coluna escolhida: "${colunaEscolhida}" - Total de ${itensColuna.length} aulas):
+DADOS EXTRAÍDOS DA PLANILHA OFICIAL DE OBJETOS DE CONHECIMENTO (Opção escolhida: "${labelOpcaoAtiva}" - Total de ${itensColuna.length} itens):
 ${itensColuna.join("\n")}
 ${blocoMatrizProvaPaulistaPrompt}
 ${blocoCalendarioPrompt}

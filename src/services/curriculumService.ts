@@ -174,13 +174,31 @@ const ALIASES_DISCIPLINA: Record<string, string> = {
   ciencia: "ciencias",
   ciencias: "ciencias",
   cienciasdanatureza: "ciencias",
+  biologia: "biologia",
+  bio: "biologia",
+  fisica: "fisica",
+  fis: "fisica",
+  quimica: "quimica",
+  quim: "quimica",
+  filosofia: "filosofia",
+  filo: "filosofia",
+  sociologia: "sociologia",
+  soc: "sociologia",
   geografia: "geografia",
   geo: "geografia",
   historia: "historia",
   hist: "historia",
   educacaofisica: "educacaofisica",
   edfisica: "educacaofisica",
+  efisica: "educacaofisica",
 };
+
+function ehColisaoFisicaEdFisica(chaveA: string, chaveB: string): boolean {
+  return (
+    (chaveA === "fisica" && chaveB === "educacaofisica") ||
+    (chaveA === "educacaofisica" && chaveB === "fisica")
+  );
+}
 
 function limparSufixoCodigoDisciplina(nome: string): string {
   return nome
@@ -288,6 +306,9 @@ function encontrarAbaDisciplina(nomesAbas: string[], disciplina: string): string
       return Boolean(canonica) && canonica === disciplinaCanonica;
     })
     || abasElegiveis.find((nome) => {
+      const semPrefixo = nome.replace(/^\s*escopo\s*[-–—−_:/|]?\s*/i, "");
+      const canonica = obterChaveCanonicaDisciplina(semPrefixo);
+      if (ehColisaoFisicaEdFisica(disciplinaCanonica, canonica)) return false;
       const nomeNormalizado = normalizarNomeAba(nome);
       return Boolean(nomeNormalizado) && (
         nomeNormalizado.includes(disciplinaNormalizada)
@@ -327,10 +348,11 @@ function encontrarAbaEscopoDisciplina(
     entradasEscopo.find((e) => e.sufixoCanonico === discCanonica) ||
     entradasEscopo.find(
       (e) =>
-        e.sufixoNorm.includes(discNorm) ||
-        discNorm.includes(e.sufixoNorm) ||
-        e.sufixoCanonico.includes(discCanonica) ||
-        discCanonica.includes(e.sufixoCanonico)
+        !ehColisaoFisicaEdFisica(discCanonica, e.sufixoCanonico) &&
+        (e.sufixoNorm.includes(discNorm) ||
+          discNorm.includes(e.sufixoNorm) ||
+          e.sufixoCanonico.includes(discCanonica) ||
+          discCanonica.includes(e.sufixoCanonico))
     );
 
   if (encontrada) {
@@ -397,7 +419,13 @@ function mapearColunasCurriculo(rows: any[][]): MapaColunasCurriculo {
   // Primeira passagem: colunas inequívocas (inclui "Número da Aula", "Prioridade do Descritor" e "Código do Descritor")
   headerNorm.forEach((h, idx) => {
     if (!h) return;
-    if (mapa.ano === -1 && (h === "ano" || h.includes("ano escolar") || h === "serie")) {
+    if (
+      mapa.ano === -1 &&
+      (h === "ano" ||
+        h.includes("ano escolar") ||
+        h === "serie" ||
+        ((/\bano\b/.test(h) || /\bserie\b/.test(h)) && !h.includes("anterior")))
+    ) {
       mapa.ano = idx;
     } else if (mapa.bimestre === -1 && h.includes("bimestre")) {
       mapa.bimestre = idx;
@@ -410,6 +438,11 @@ function mapearColunasCurriculo(rows: any[][]): MapaColunasCurriculo {
         h === "num aula")
     ) {
       mapa.numeroAula = idx;
+    } else if (
+      mapa.descritorSaresp === -1 &&
+      (h.includes("prova paulista") || (h.includes("conteudo") && h.includes("avaliad")))
+    ) {
+      mapa.descritorSaresp = idx;
     } else if (mapa.conteudo === -1 && (h.includes("conteudo") || h.includes("objeto"))) {
       mapa.conteudo = idx;
     } else if (mapa.objetivos === -1 && h.includes("objetivo")) {
@@ -501,8 +534,17 @@ function extrairListaConteudos(conteudoTexto: string): string[] {
 
 function detectarSegmentoEscolar(texto: string): "em" | "ef" | null {
   const norm = normalizarCabecalho(texto);
-  if (/\b(?:serie|em|ensino medio)\b/.test(norm)) return "em";
-  if (/\b(?:ano|ef|fundamental)\b/.test(norm)) return "ef";
+  if (!norm) return null;
+  if (/\b(?:serie|series|em|ensino medio)\b/.test(norm) || /(?:^|[^\d])[123]\s*ª/.test(norm)) {
+    return "em";
+  }
+  if (/\b(?:ef|fundamental)\b/.test(norm)) {
+    return "ef";
+  }
+  const num = norm.match(/[1-9]/)?.[0];
+  if (num && ["5", "6", "7", "8", "9"].includes(num)) return "ef";
+  if (num && ["1", "2", "3"].includes(num)) return "em";
+  if (/\bano\b/.test(norm)) return "ef";
   return null;
 }
 
@@ -627,6 +669,7 @@ interface MapaColunasProvaPaulista {
   prioridade3: number;
   questoes: number;
   conteudosAvaliados: number;
+  habilidadesEnemProvao: number;
 }
 
 function extrairDisciplinaDaAbaProvaPaulista(nomeAba: string): string | null {
@@ -691,6 +734,7 @@ function encontrarAbaProvaPaulistaDisciplina(
   const aproximada = entradasPP.find(
     (e) =>
       !ALIASES_DISCIPLINA[e.sufixoNorm] &&
+      !ehColisaoFisicaEdFisica(discCanonica, e.sufixoCanonico) &&
       (e.sufixoNorm.includes(discNorm) ||
         discNorm.includes(e.sufixoNorm) ||
         e.sufixoCanonico.includes(discCanonica) ||
@@ -714,6 +758,7 @@ function mapearColunasProvaPaulista(rows: any[][]): MapaColunasProvaPaulista {
     prioridade3: 6,
     questoes: 7,
     conteudosAvaliados: 8,
+    habilidadesEnemProvao: -1,
   };
 
   const headerIdx = rows.findIndex(
@@ -733,11 +778,18 @@ function mapearColunasProvaPaulista(rows: any[][]): MapaColunasProvaPaulista {
     prioridade3: -1,
     questoes: -1,
     conteudosAvaliados: -1,
+    habilidadesEnemProvao: -1,
   };
 
   headerNorm.forEach((h, idx) => {
     if (!h) return;
-    if (mapa.ano === -1 && (h === "ano" || h.includes("ano escolar") || h === "serie")) {
+    if (
+      mapa.ano === -1 &&
+      (h === "ano" ||
+        h.includes("ano escolar") ||
+        h === "serie" ||
+        ((/\bano\b/.test(h) || /\bserie\b/.test(h)) && !h.includes("anterior")))
+    ) {
       mapa.ano = idx;
     } else if (mapa.bimestre === -1 && h.includes("bimestre")) {
       mapa.bimestre = idx;
@@ -755,6 +807,13 @@ function mapearColunasProvaPaulista(rows: any[][]): MapaColunasProvaPaulista {
       mapa.questoes = idx;
     } else if (mapa.conteudosAvaliados === -1 && (h.includes("conteudo") || h.includes("avaliad"))) {
       mapa.conteudosAvaliados = idx;
+    } else if (
+      mapa.habilidadesEnemProvao === -1 &&
+      (h.includes("enem") ||
+        h.includes("provao") ||
+        (h.includes("habilidade") && h.includes("prioritari")))
+    ) {
+      mapa.habilidadesEnemProvao = idx;
     }
   });
 
@@ -778,12 +837,13 @@ export function parsearDescritoresPrioridade(
 ): DescritorProvaPaulista[] {
   if (!textoBruto) return [];
 
-  // Divide por quebra de linha, por ";" ou por início explícito de novo descritor (ex.: "9EF - D24:") na mesma linha
+  // Divide por quebra de linha, por ";" (incluindo listas de códigos curtos como "H25; H16; H1; H4")
+  // ou por início explícito de novo descritor (ex.: "9EF - D24:") na mesma linha
   const segmentos = textoBruto
     .split(
-      /\r?\n+|(?:;\s*|(?<=\.)\s+)(?=(?:\d+\s*(?:EF|EM)\s*[-–—]\s*)?(?:\(\s*)?(?:D\d+[A-Z]?|H\d+[A-Z]?|MP\d+|LP\d+|EF\d{2}[A-Z]{2}\d{2}|EM\d{2}[A-Z]{2,3}\d{2})\s*[:\-–—)])/i
+      /\r?\n+|(?:;\s*|(?<=\.)\s+)(?=(?:\d+\s*(?:EF|EM)\s*[-–—]\s*)?(?:\(\s*)?(?:D\d+[A-Z]?|H\d+[A-Z]?|MP\d+|LP\d+|EF\d{2}[A-Z]{2}\d{2}|EM\d{2}[A-Z]{2,3}\d{2,3})(?:\s*[:\-–—)]|\s*(?:;|,|$)))/i
     )
-    .map((l) => l.replace(/^[•●▪▸\*]+\s*/, "").trim())
+    .map((l) => l.replace(/^[•●▪▸\*]+\s*/, "").replace(/;\s*$/, "").trim())
     .filter((l) => l && l !== "-" && l !== "—" && l !== "–");
 
   const vistos = new Set<string>();
@@ -866,18 +926,133 @@ function extrairTodosCodigosAE(textoAE: string): string[] {
   return lista;
 }
 
+function parsearHabilidadesEnemProvao(textoBruto: string): {
+  porCodigo: Map<string, DescritorProvaPaulista>;
+  lista: DescritorProvaPaulista[];
+} {
+  const porCodigo = new Map<string, DescritorProvaPaulista>();
+  const lista: DescritorProvaPaulista[] = [];
+  if (!textoBruto) return { porCodigo, lista };
+
+  const linhas = textoBruto
+    .split(/\r?\n+|\s+(?=[•●▪▸]\s*)/)
+    .map((l) => l.replace(/^[•●▪▸\-\*]+\s*/, "").trim())
+    .filter((l) => l && l !== "-" && l !== "—" && l !== "–");
+
+  linhas.forEach((linha) => {
+    const match = linha.match(
+      /^(?:(\d+\s*(?:EF|EM))\s*[-–—]\s*)?(D\d+[A-Z]?|H\d+[A-Z]?|MP\d+|LP\d+|EF\d{2}[A-Z]{2}\d{2}[A-Z]?|EM\d{2}[A-Z]{2,3}\d{2,3}[A-Z]?)\s*(?:\(\s*P\s*([123])\s*\))?\s*[:\-–—]\s*(.+)$/i
+    );
+    if (!match) return;
+
+    const nivel = match[1] ? match[1].replace(/\s+/g, "").toUpperCase() : undefined;
+    const codigo = match[2].toUpperCase();
+    const prioridade = (match[3] ? Number(match[3]) : 1) as 1 | 2 | 3;
+    const descricao = match[4].trim();
+    if (!descricao) return;
+
+    const item: DescritorProvaPaulista = {
+      prioridade,
+      nivel,
+      codigo,
+      descricao,
+      textoOriginal: `${nivel ? `${nivel} - ` : ""}${codigo}: ${descricao}`,
+    };
+
+    const existente = porCodigo.get(codigo);
+    if (!existente || item.descricao.length > existente.descricao.length) {
+      porCodigo.set(codigo, item);
+    }
+    lista.push(item);
+  });
+
+  return { porCodigo, lista };
+}
+
+function enriquecerDescritoresComEnemProvao(
+  p1: DescritorProvaPaulista[],
+  p2: DescritorProvaPaulista[],
+  p3: DescritorProvaPaulista[],
+  textoEnemProvao: string
+): {
+  p1: DescritorProvaPaulista[];
+  p2: DescritorProvaPaulista[];
+  p3: DescritorProvaPaulista[];
+} {
+  if (!textoEnemProvao) return { p1, p2, p3 };
+  const { porCodigo, lista } = parsearHabilidadesEnemProvao(textoEnemProvao);
+  if (porCodigo.size === 0) return { p1, p2, p3 };
+
+  const enriquecerLista = (
+    origem: DescritorProvaPaulista[],
+    prioridadeAlvo: 1 | 2 | 3
+  ): DescritorProvaPaulista[] =>
+    origem.map((d) => {
+      if (!d.codigo) return d;
+      const info = porCodigo.get(d.codigo.toUpperCase());
+      if (!info) return d;
+      const descricaoCurta =
+        !d.descricao ||
+        d.descricao.toUpperCase() === d.codigo.toUpperCase() ||
+        d.descricao.length < info.descricao.length;
+      if (!descricaoCurta) return d;
+      return {
+        ...d,
+        prioridade: prioridadeAlvo,
+        nivel: d.nivel || info.nivel,
+        descricao: info.descricao,
+        textoOriginal: `${d.nivel || info.nivel ? `${d.nivel || info.nivel} - ` : ""}${d.codigo}: ${info.descricao}`,
+      };
+    });
+
+  const p1Enr = enriquecerLista(p1, 1);
+  const p2Enr = enriquecerLista(p2, 2);
+  const p3Enr = enriquecerLista(p3, 3);
+
+  const codigosPresentes = new Set<string>();
+  [...p1Enr, ...p2Enr, ...p3Enr].forEach((d) => {
+    if (d.codigo) codigosPresentes.add(d.codigo.toUpperCase());
+  });
+
+  // Inclui habilidades da 10ª coluna que não tenham sido repetidas nas colunas P1–P3
+  lista.forEach((extra) => {
+    if (!extra.codigo) return;
+    const cod = extra.codigo.toUpperCase();
+    if (codigosPresentes.has(cod)) return;
+    codigosPresentes.add(cod);
+    if (extra.prioridade === 1) p1Enr.push(extra);
+    else if (extra.prioridade === 2) p2Enr.push(extra);
+    else p3Enr.push(extra);
+  });
+
+  return { p1: p1Enr, p2: p2Enr, p3: p3Enr };
+}
+
 function mesclarDescritores(
   atuais: DescritorProvaPaulista[],
   novos: DescritorProvaPaulista[]
 ): DescritorProvaPaulista[] {
   if (novos.length === 0) return atuais;
-  const vistos = new Set(atuais.map((d) => d.textoOriginal.toLowerCase()));
   const resultado = [...atuais];
+  const indicePorChave = new Map<string, number>();
+
+  const obterChave = (d: DescritorProvaPaulista): string =>
+    d.codigo
+      ? `cod:${d.codigo.toUpperCase()}`
+      : `txt:${d.textoOriginal.toLowerCase()}`;
+
+  resultado.forEach((d, idx) => {
+    indicePorChave.set(obterChave(d), idx);
+  });
+
   novos.forEach((d) => {
-    const chave = d.textoOriginal.toLowerCase();
-    if (!vistos.has(chave)) {
-      vistos.add(chave);
+    const chave = obterChave(d);
+    const idxExistente = indicePorChave.get(chave);
+    if (idxExistente === undefined) {
+      indicePorChave.set(chave, resultado.length);
       resultado.push(d);
+    } else if (d.descricao.length > resultado[idxExistente].descricao.length) {
+      resultado[idxExistente] = d;
     }
   });
   return resultado;
@@ -986,18 +1161,33 @@ function lerResumoProvaPaulista(
 
     const correspondeBim =
       bimEfetivo.includes(`${bimNumero}º`) ||
-      bimEfetivo.match(/\b([1-4])\b/)?.[1] === bimNumero;
+      bimEfetivo.includes(`${bimNumero}°`) ||
+      bimEfetivo.match(/(?:^|\D)([1-4])(?:\s*[º°o]|\D|$)/i)?.[1] === bimNumero;
 
     if (!correspondeAnoEscolar(anoEfetivo, anoNorm) || !correspondeBim) return;
 
-    const p1 = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade1), 1);
-    const p2 = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade2), 2);
-    const p3 = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade3), 3);
+    const p1Bruto = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade1), 1);
+    const p2Bruto = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade2), 2);
+    const p3Bruto = parsearDescritoresPrioridade(lerCelulaTexto(r, cols.prioridade3), 3);
+    const textoEnemProvao =
+      cols.habilidadesEnemProvao >= 0 ? lerCelulaTexto(r, cols.habilidadesEnemProvao) : "";
+    const { p1, p2, p3 } = enriquecerDescritoresComEnemProvao(
+      p1Bruto,
+      p2Bruto,
+      p3Bruto,
+      textoEnemProvao
+    );
     const conteudos = parsearConteudosAvaliados(lerCelulaTexto(r, cols.conteudosAvaliados));
     const questoesLinha = extrairNumeroInteiroPositivo(lerCelulaTexto(r, cols.questoes)) ?? 0;
 
+    const temConteudoOuDescritorNaLinha =
+      p1.length > 0 || p2.length > 0 || p3.length > 0 || conteudos.length > 0 || questoesLinha > 0;
     const aeHerdadaDeMesclagem = !aeCelula && Boolean(ultimaAE);
-    const aeEfetiva = aeCelula || (p1.length > 0 || p2.length > 0 || p3.length > 0 || conteudos.length > 0 ? ultimaAE : "");
+    const aeEfetiva =
+      aeCelula ||
+      (temConteudoOuDescritorNaLinha
+        ? ultimaAE || `Conteúdos Avaliados — ${normalizarRotuloBimestreDisponivel(bimEfetivo || `${bimNumero}º Bimestre`)}`
+        : "");
     if (aeCelula) {
       ultimaAE = aeCelula;
     }
@@ -1238,8 +1428,18 @@ function sintetizarResumoProvaPaulistaDasAulas(
     const { descritores, conteudos } = extrairDescritoresEConteudosDaLinhaAula(aula);
     if (descritores.length === 0 && conteudos.length === 0) return;
 
-    const segmentos = desmembrarAprendizagensEssenciais(aula.aprendizagemEssencial);
-    if (segmentos.length === 0) return;
+    const segmentosBrutos = desmembrarAprendizagensEssenciais(aula.aprendizagemEssencial);
+    const segmentos =
+      segmentosBrutos.length > 0
+        ? segmentosBrutos
+        : [
+            {
+              chave: "conteudos_avaliados_prova_paulista",
+              codigo: undefined,
+              ordem: 9999,
+              texto: "Conteúdos Avaliados na Prova Paulista",
+            },
+          ];
 
     segmentos.forEach((seg) => {
       const destino = seg.codigo ? itensPorCodigoAE : itensPorTituloAE;
@@ -1355,6 +1555,22 @@ const GRUPOS_CONCEITOS_DOMINIO: string[][] = [
   ["linking words", "conectivos", "conjuncoes", "pronouns", "question words", "adjectives", "adverbs", "prepositions", "vocabulary", "vocabulario"],
   ["greetings", "saudacoes", "classroom", "rotina", "routine", "moradia", "preferences", "hobbies", "nationalities", "countries", "alphabet", "spelling", "forms", "formulario"],
   ["biography", "news", "headline", "poster", "infographic", "email", "comic", "lyrics", "interview", "review", "advertisement"],
+  // Ensino Médio — Matemática
+  ["funcao afim", "funcao quadratica", "funcao exponencial", "logaritmo", "logaritmos", "progressao aritmetica", "progressao geometrica", "trigonometria", "seno", "cosseno", "tangente", "matriz", "matrizes", "determinante", "probabilidade", "combinatoria", "analise combinatoria", "geometria espacial", "geometria analitica", "juros compostos", "matematica financeira"],
+  // Ensino Médio — Física
+  ["cinematica", "velocidade", "aceleracao", "mru", "mruv", "queda livre", "leis de newton", "dinamica", "inercia", "atrito", "trabalho mecanico", "energia cinetica", "energia potencial", "impulso", "quantidade de movimento", "gravitacao"],
+  ["termodinamica", "termologia", "calorimetria", "dilatacao", "gases", "entropia", "maquinas termicas", "mudanca de estado"],
+  ["optica", "reflexao", "refracao", "espelhos", "lentes", "ondulatoria", "frequencia", "comprimento de onda", "acustica", "efeito doppler"],
+  ["eletrostatica", "eletrodinamica", "eletromagnetismo", "resistencia eletrica", "lei de ohm", "potencia eletrica", "campo eletrico", "inducao magnetica"],
+  // Ensino Médio — Química
+  ["modelos atomicos", "tabela periodica", "ligacao quimica", "ligacoes quimicas", "ionica", "covalente", "metalica", "polaridade", "forcas intermoleculares", "geometria molecular"],
+  ["estequiometria", "mol", "massa molar", "reacoes quimicas", "balanceamento", "acidos", "bases", "sais", "oxidos", "ph", "solucoes", "concentracao", "termoquimica", "cinetica quimica", "equilibrio quimico", "eletroquimica", "quimica organica", "hidrocarbonetos"],
+  // Ensino Médio — Biologia
+  ["citologia", "organelas", "membrana plasmatica", "transporte celular", "mitose", "meiose", "divisao celular", "metabolismo", "respiracao celular", "fermentacao", "sintese proteica", "rna"],
+  ["ecologia", "fluxo de energia", "ciclos biogeoquimicos", "relacoes ecologicas", "sucessao ecologica", "impacto ambiental", "taxonomia", "botanica", "zoologia", "fisiologia", "biotecnologia", "engenharia genetica"],
+  // Ensino Médio — Filosofia e Sociologia
+  ["filosofia", "mito", "logos", "pre socraticos", "socrates", "platao", "aristoteles", "epistemologia", "racionalismo", "empirismo", "etica", "moral", "estetica", "logica", "existencialismo", "contratualismo", "hobbes", "locke", "rousseau", "maquiavel", "kant"],
+  ["sociologia", "socializacao", "cultura", "etnocentrismo", "relativismo cultural", "estratificacao", "desigualdade", "classe social", "durkheim", "fato social", "weber", "acao social", "marx", "mais valia", "alienacao", "cidadania", "estado", "democracia", "movimentos sociais", "industria cultural"],
 ];
 
 function extrairTokensConceituais(texto: string): Set<string> {
@@ -1446,6 +1662,38 @@ function vincularDescritoresNaAula(
   }));
 }
 
+function extrairNumerosAulaCitados(texto: string): number[] {
+  if (!texto) return [];
+  const numeros = new Set<number>();
+  const regex = /\baulas?\s+([0-9]+(?:\s*(?:,|e|a|[-–—])\s*[0-9]+)*)/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = regex.exec(texto)) !== null) {
+    const trecho = m[1];
+    // Expande intervalos explícitos como "2 a 4" ou "2-4"
+    const semIntervalos = trecho.replace(
+      /(\d+)\s*(?:a|[-–—])\s*(\d+)/gi,
+      (_full, iniStr, fimStr) => {
+        const ini = parseInt(iniStr, 10);
+        const fim = parseInt(fimStr, 10);
+        if (Number.isFinite(ini) && Number.isFinite(fim) && fim >= ini && fim - ini <= 30) {
+          for (let n = ini; n <= fim; n++) numeros.add(n);
+        }
+        return " ";
+      }
+    );
+    const individuais = semIntervalos.match(/\d+/g);
+    if (individuais) {
+      individuais.forEach((nStr) => {
+        const n = parseInt(nStr, 10);
+        if (Number.isFinite(n) && n > 0) numeros.add(n);
+      });
+    }
+  }
+
+  return Array.from(numeros);
+}
+
 function vincularConteudosAvaliadosNaAula(
   aula: AulaDoGrupoAE,
   conteudosAvaliados: string[]
@@ -1457,6 +1705,12 @@ function vincularConteudosAvaliadosNaAula(
   const gruposAula = extrairGruposConceito(textoAula);
 
   return conteudosAvaliados.filter((topico) => {
+    // Sinal prioritário: quando o tópico cita explicitamente "(Aula 2)" ou "(Aulas 2, 3, 5)"
+    const aulasCitadas = extrairNumerosAulaCitados(topico);
+    if (aulasCitadas.length > 0) {
+      return aulasCitadas.includes(aula.numero);
+    }
+
     const tokensTopico = extrairTokensConceituais(topico);
     const gruposTopico = extrairGruposConceito(topico);
 
@@ -1754,23 +2008,59 @@ async function carregarCurriculoDetalhado(
       const anosSet = new Set<string>();
       const bimestresSet = new Set<string>();
 
+      // Forward-fill resiliente para células em branco/mescladas de Ano e Bimestre no Escopo
+      let ultimoAnoEscopo = "";
+      let ultimoBimEscopo = "";
+
       rows.slice(cols.headerIdx + 1).forEach((r, idx) => {
         if (!Array.isArray(r) || !r.some((c) => String(c ?? "").trim() !== "")) return;
 
-        const anoRow = lerCelulaTexto(r, cols.ano);
-        const bimRow = lerCelulaTexto(r, cols.bimestre);
+        const anoCelula = lerCelulaTexto(r, cols.ano);
+        const bimCelula = lerCelulaTexto(r, cols.bimestre);
+
+        if (anoCelula) {
+          if (anoCelula !== ultimoAnoEscopo) {
+            ultimoAnoEscopo = anoCelula;
+            if (!bimCelula) {
+              ultimoBimEscopo = "";
+            }
+          }
+        }
+        if (bimCelula) {
+          ultimoBimEscopo = bimCelula;
+        }
+
+        const anoRow = anoCelula || ultimoAnoEscopo;
+        const bimRow = bimCelula || ultimoBimEscopo;
 
         if (anoRow) anosSet.add(normalizarRotuloAnoDisponivel(anoRow));
         if (bimRow) bimestresSet.add(normalizarRotuloBimestreDisponivel(bimRow));
 
         const correspondeBim = bimRow.includes(`${bimNumero}º`) || bimRow.match(/\b([1-4])\b/)?.[1] === bimNumero;
 
-        if (correspondeAnoEscolar(anoRow, anoNorm) && correspondeBim) {
+        // Evita que linhas sem ano identificável vazem para todos os anos escolares
+        const anoCompativel =
+          anoRow ? correspondeAnoEscolar(anoRow, anoNorm) : !anoNorm.trim();
+
+        if (anoCompativel && correspondeBim) {
           const numeroBruto = lerCelulaTexto(r, cols.numeroAula);
           const numeroMatch = numeroBruto.match(/\d+/);
           const numeroAula = numeroMatch ? Number(numeroMatch[0]) : idx + 1;
-          const tituloAula = lerCelulaTexto(r, cols.tituloAula);
-          const conteudo = lerCelulaTexto(r, cols.conteudo);
+          let tituloAula = lerCelulaTexto(r, cols.tituloAula);
+          let conteudo = lerCelulaTexto(r, cols.conteudo);
+
+          // Em planilhas de 7 colunas (ex.: Ensino Médio) sem coluna "Aula" separada,
+          // o título e o detalhamento vêm juntos em "Conteúdo" separados por " — "
+          if (!tituloAula && conteudo.includes(" — ")) {
+            const idxSep = conteudo.indexOf(" — ");
+            const parteTitulo = conteudo.slice(0, idxSep).trim();
+            const parteConteudo = conteudo.slice(idxSep + 3).trim();
+            if (parteTitulo && parteConteudo) {
+              tituloAula = parteTitulo;
+              conteudo = parteConteudo;
+            }
+          }
+
           const objetivos = lerCelulaTexto(r, cols.objetivos);
           const habilidades = lerCelulaTexto(r, cols.habilidades);
           const aprendizagemEssencial = lerCelulaTexto(r, cols.aprendizagemEssencial);
@@ -2059,6 +2349,57 @@ export async function obterDisciplinasEscopoDeUrls(
 }
 
 /**
+ * Lê diretamente a matriz da aba "Prova Paulista-(Disciplina)" nas URLs informadas,
+ * independentemente de existir uma aba "Escopo-(Disciplina)" na mesma planilha.
+ */
+export async function obterResumoProvaPaulistaDireto(
+  anoTexto: string,
+  bimestreTexto: string,
+  urls: string[],
+  componenteCurricular: string,
+  opcoes?: { forcarAtualizacao?: boolean }
+): Promise<ResumoProvaPaulista | null> {
+  if (!componenteCurricular.trim() || urls.length === 0) return null;
+
+  const anoNorm = anoTexto || "";
+  const bimNorm = bimestreTexto || "1º Bimestre";
+  const bimNumero = bimNorm.match(/([1234])/)?.[1] || "1";
+
+  const vistas = new Set<string>();
+  let fallbackSemPeriodo: ResumoProvaPaulista | null = null;
+
+  for (const rawUrl of urls) {
+    const urlNorm = normalizarUrlPlanilha((rawUrl || "").trim());
+    if (!urlNorm || vistas.has(urlNorm)) continue;
+    vistas.add(urlNorm);
+
+    try {
+      const planilha = await obterPlanilha(urlNorm, {
+        forcar: Boolean(opcoes?.forcarAtualizacao),
+      });
+      const resumo = lerResumoProvaPaulista(
+        planilha,
+        componenteCurricular,
+        anoNorm,
+        bimNumero
+      );
+      if (resumo && resumo.totalAEsVinculadas > 0) {
+        return resumo;
+      }
+      if (resumo && !fallbackSemPeriodo) {
+        fallbackSemPeriodo = resumo;
+      }
+    } catch {
+      // ignora URLs inacessíveis e continua buscando nas demais
+    }
+  }
+
+  return fallbackSemPeriodo && fallbackSemPeriodo.totalAEsVinculadas > 0
+    ? fallbackSemPeriodo
+    : null;
+}
+
+/**
  * Leitura dedicada à Sessão 3 (Objetos de Conhecimento):
  * restringe estritamente às abas "Escopo - (Disciplina)" e devolve metadados diagnósticos.
  */
@@ -2169,19 +2510,23 @@ export function formatarGrupoAprendizagemParaTexto(
 
   const pp = grupo.provaPaulista;
   if (opcoes.incluirDescritoresProvaPaulista && pp) {
-    const todosDescritores = [
-      ...pp.prioridade1,
-      ...pp.prioridade2,
-      ...pp.prioridade3,
-    ];
-    if (todosDescritores.length > 0) {
-      const descFormatados = todosDescritores.map((d) => {
-        const prefixoCodigo = d.codigo
-          ? `${d.nivel ? `${d.nivel} - ` : ""}${d.codigo}: `
-          : "";
-        return `[P${d.prioridade}] ${prefixoCodigo}${d.descricao}`;
+    const prioridades: { titulo: string; lista: DescritorProvaPaulista[] }[] = [
+      { titulo: "Prioridade 1 (Alta)", lista: pp.prioridade1 },
+      { titulo: "Prioridade 2 (Média)", lista: pp.prioridade2 },
+      { titulo: "Prioridade 3 (Complementar)", lista: pp.prioridade3 },
+    ].filter((p) => p.lista.length > 0);
+
+    if (prioridades.length > 0) {
+      linhas.push("  - Descritores (Prova Paulista):");
+      prioridades.forEach(({ titulo, lista }) => {
+        linhas.push(`    • ${titulo}:`);
+        lista.forEach((d) => {
+          const prefixoCodigo = d.codigo
+            ? `${d.nivel ? `${d.nivel} - ` : ""}${d.codigo}: `
+            : "";
+          linhas.push(`      - ${prefixoCodigo}${d.descricao}`);
+        });
       });
-      linhas.push(`  - Descritores (Prova Paulista): ${descFormatados.join(" | ")}`);
     }
   }
 
@@ -2204,6 +2549,274 @@ export function formatarGrupoAprendizagemParaTexto(
   }
 
   return linhas.join("\n");
+}
+
+export interface DescritorConsolidadoOcorrencia {
+  rotuloAE: string;
+  prioridade: 1 | 2 | 3;
+}
+
+export interface DescritorConsolidadoItem {
+  chave: string;
+  prioridade: 1 | 2 | 3;
+  nivel?: string;
+  codigo?: string;
+  descricao: string;
+  ocorrencias: DescritorConsolidadoOcorrencia[];
+}
+
+export interface ResumoDescritoresConsolidados {
+  prioridade1: DescritorConsolidadoItem[];
+  prioridade2: DescritorConsolidadoItem[];
+  prioridade3: DescritorConsolidadoItem[];
+  todos: DescritorConsolidadoItem[];
+  ehEnemProvao: boolean;
+}
+
+function obterRotuloCurtoAE(grupo: GrupoAprendizagemEssencial, idx: number): string {
+  if (grupo.codigoAE) return grupo.codigoAE.replace(/\s+/g, "").toUpperCase();
+  const m = grupo.aprendizagemEssencial.match(/^(AE\s*\d+)/i);
+  if (m) return m[1].replace(/\s+/g, "").toUpperCase();
+  return `AE${idx + 1}`;
+}
+
+function obterChaveUnicaDescritor(d: DescritorProvaPaulista): string {
+  if (d.codigo) {
+    const nivelNorm = d.nivel ? `${d.nivel.replace(/\s+/g, "").toUpperCase()}|` : "";
+    return `cod:${nivelNorm}${d.codigo.replace(/\s+/g, "").toUpperCase()}`;
+  }
+  return `txt:${normalizarCabecalho(d.descricao).replace(/[^a-z0-9\s]/g, "").trim()}`;
+}
+
+/**
+ * Consolida todos os descritores/habilidades de um conjunto de AEs sem repetição,
+ * elevando conflitos para a maior prioridade (P1 > P2 > P3), preservando a lista de AEs
+ * onde cada item aparece e ordenando numericamente por código dentro de cada prioridade.
+ */
+export function consolidarDescritoresUnicosPorPrioridade(
+  grupos: GrupoAprendizagemEssencial[]
+): ResumoDescritoresConsolidados {
+  const mapa = new Map<string, DescritorConsolidadoItem>();
+  let qtdH = 0;
+  let qtdD = 0;
+
+  grupos.forEach((grupo, idx) => {
+    const pp = grupo.provaPaulista;
+    if (!pp) return;
+    const rotuloAE = obterRotuloCurtoAE(grupo, idx);
+
+    const processar = (lista: DescritorProvaPaulista[], prioridade: 1 | 2 | 3) => {
+      lista.forEach((d) => {
+        const chave = obterChaveUnicaDescritor(d);
+        if (!chave || chave === "txt:") return;
+
+        if (d.codigo) {
+          if (/^H\d+/i.test(d.codigo)) qtdH++;
+          else if (/^D\d+/i.test(d.codigo)) qtdD++;
+        }
+
+        const existente = mapa.get(chave);
+        if (!existente) {
+          mapa.set(chave, {
+            chave,
+            prioridade,
+            nivel: d.nivel,
+            codigo: d.codigo,
+            descricao: d.descricao,
+            ocorrencias: [{ rotuloAE, prioridade }],
+          });
+        } else {
+          if (prioridade < existente.prioridade) {
+            existente.prioridade = prioridade;
+          }
+          if (d.descricao.length > existente.descricao.length) {
+            existente.descricao = d.descricao;
+          }
+          if (!existente.nivel && d.nivel) {
+            existente.nivel = d.nivel;
+          }
+          const jaExisteAE = existente.ocorrencias.find((o) => o.rotuloAE === rotuloAE);
+          if (!jaExisteAE) {
+            existente.ocorrencias.push({ rotuloAE, prioridade });
+          } else if (prioridade < jaExisteAE.prioridade) {
+            jaExisteAE.prioridade = prioridade;
+          }
+        }
+      });
+    };
+
+    processar(pp.prioridade1, 1);
+    processar(pp.prioridade2, 2);
+    processar(pp.prioridade3, 3);
+  });
+
+  const ordenar = (a: DescritorConsolidadoItem, b: DescritorConsolidadoItem) => {
+    const chaveA = a.codigo || a.descricao;
+    const chaveB = b.codigo || b.descricao;
+    return chaveA.localeCompare(chaveB, "pt-BR", { numeric: true });
+  };
+
+  const todos = Array.from(mapa.values());
+  const prioridade1 = todos.filter((d) => d.prioridade === 1).sort(ordenar);
+  const prioridade2 = todos.filter((d) => d.prioridade === 2).sort(ordenar);
+  const prioridade3 = todos.filter((d) => d.prioridade === 3).sort(ordenar);
+
+  return {
+    prioridade1,
+    prioridade2,
+    prioridade3,
+    todos: [...prioridade1, ...prioridade2, ...prioridade3],
+    ehEnemProvao: qtdH > 0 && qtdH >= qtdD,
+  };
+}
+
+function formatarReferenciaAEs(item: DescritorConsolidadoItem): string {
+  const temPrioridadesDistintas = item.ocorrencias.some(
+    (o) => o.prioridade !== item.prioridade
+  );
+  if (temPrioridadesDistintas) {
+    return item.ocorrencias
+      .map((o) => `${o.rotuloAE} · P${o.prioridade}`)
+      .join("; ");
+  }
+  return item.ocorrencias.map((o) => o.rotuloAE).join(", ");
+}
+
+function formatarResumoCurtoDescritoresAE(pp: DadosProvaPaulistaAE): string {
+  const partes: string[] = [];
+  const adicionar = (tag: string, lista: DescritorProvaPaulista[]) => {
+    if (lista.length === 0) return;
+    const codigos = Array.from(
+      new Set(
+        lista
+          .map((d) =>
+            d.codigo ? `${d.nivel ? `${d.nivel} - ` : ""}${d.codigo}` : ""
+          )
+          .filter(Boolean)
+      )
+    ).sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true }));
+
+    if (codigos.length > 0) {
+      partes.push(`${tag} (${codigos.join(", ")})`);
+    } else {
+      partes.push(
+        `${tag} (${lista.length} ${lista.length === 1 ? "descritor" : "descritores"})`
+      );
+    }
+  };
+
+  adicionar("P1", pp.prioridade1);
+  adicionar("P2", pp.prioridade2);
+  adicionar("P3", pp.prioridade3);
+  return partes.join(" | ");
+}
+
+/**
+ * Formata um conjunto de Aprendizagens Essenciais para o campo Objetos de Conhecimento / DOCX
+ * usando a Opção A (sem repetições):
+ * - Quando há 1 AE selecionada: exibe a lista hierárquica direta na própria AE.
+ * - Quando há 2+ AEs selecionadas: exibe referência curta por código/prioridade em cada AE
+ *   e uma seção consolidada única por Prioridade ao final, indicando as AEs de cada descritor.
+ */
+export function formatarConjuntoAEsParaTexto(
+  grupos: GrupoAprendizagemEssencial[],
+  opcoes: OpcoesFormatacaoObjetos = {}
+): string {
+  if (grupos.length === 0) return "";
+  if (grupos.length === 1) {
+    return formatarGrupoAprendizagemParaTexto(grupos[0], opcoes);
+  }
+
+  const blocosAE: string[] = [];
+  const conteudosPPJaExibidos = new Set<string>();
+
+  grupos.forEach((grupo) => {
+    const linhas: string[] = [formatarLinhaAprendizagemEssencial(grupo.aprendizagemEssencial)];
+
+    if (opcoes.incluirConteudos && grupo.conteudos.length > 0) {
+      linhas.push(`  - Objetos de conhecimento: ${grupo.conteudos.join("; ")}`);
+    }
+
+    if (opcoes.incluirHabilidades && grupo.habilidades.length > 0) {
+      linhas.push(`  - Habilidades: ${grupo.habilidades.join(", ")}`);
+    }
+
+    if (opcoes.incluirAulasCount && grupo.aulasCount > 0) {
+      linhas.push(
+        `  - Aulas previstas no escopo: ${grupo.aulasCount} ${grupo.aulasCount === 1 ? "aula" : "aulas"}`
+      );
+    }
+
+    const pp = grupo.provaPaulista;
+    if (opcoes.incluirDescritoresProvaPaulista && pp) {
+      const resumoCurto = formatarResumoCurtoDescritoresAE(pp);
+      if (resumoCurto) {
+        linhas.push(`  - Descritores (Prova Paulista): ${resumoCurto}`);
+      }
+    }
+
+    if (opcoes.incluirConteudosProvaPaulista && pp) {
+      const peso =
+        pp.totalQuestoesProva > 0
+          ? `${pp.questoes}/${pp.totalQuestoesProva} questões (${pp.percentualProva}%)`
+          : pp.questoes > 0
+            ? `${pp.questoes} ${pp.questoes === 1 ? "questão" : "questões"}`
+            : "";
+
+      const conteudosNovos = pp.conteudosAvaliados.filter((c) => {
+        const chave = normalizarCabecalho(c).replace(/\.+$/, "");
+        if (!chave || conteudosPPJaExibidos.has(chave)) return false;
+        conteudosPPJaExibidos.add(chave);
+        return true;
+      });
+      const resumoConteudos = conteudosNovos.join("; ");
+
+      if (peso && resumoConteudos) {
+        linhas.push(`  - Prova Paulista (${peso}) — ${resumoConteudos}`);
+      } else if (peso) {
+        linhas.push(`  - Prova Paulista (${peso})`);
+      } else if (resumoConteudos) {
+        linhas.push(`  - Conteúdos avaliados (Prova Paulista / SARESP): ${resumoConteudos}`);
+      }
+    }
+
+    blocosAE.push(linhas.join("\n"));
+  });
+
+  if (opcoes.incluirDescritoresProvaPaulista) {
+    const consolidado = consolidarDescritoresUnicosPorPrioridade(grupos);
+    if (consolidado.todos.length > 0) {
+      const tituloSecao = consolidado.ehEnemProvao
+        ? "Habilidades Prioritárias (Prova Paulista / ENEM):"
+        : "Descritores Prioritários (Prova Paulista / SAEB):";
+      const linhasSecao: string[] = ["", tituloSecao];
+
+      const adicionarBlocoPrioridade = (
+        titulo: string,
+        lista: DescritorConsolidadoItem[]
+      ) => {
+        if (lista.length === 0) return;
+        linhasSecao.push(`• ${titulo}:`);
+        lista.forEach((d) => {
+          const refAEs = formatarReferenciaAEs(d);
+          if (d.codigo) {
+            const codCompleto = `${d.nivel ? `${d.nivel} - ` : ""}${d.codigo}`;
+            linhasSecao.push(`  - ${codCompleto} (${refAEs}): ${d.descricao}`);
+          } else {
+            linhasSecao.push(`  - (${refAEs}) ${d.descricao}`);
+          }
+        });
+      };
+
+      adicionarBlocoPrioridade("Prioridade 1 (Alta)", consolidado.prioridade1);
+      adicionarBlocoPrioridade("Prioridade 2 (Média)", consolidado.prioridade2);
+      adicionarBlocoPrioridade("Prioridade 3 (Complementar)", consolidado.prioridade3);
+
+      return `${blocosAE.join("\n")}\n${linhasSecao.join("\n")}`;
+    }
+  }
+
+  return blocosAE.join("\n");
 }
 
 /**
@@ -2271,6 +2884,8 @@ export function formatarResumoBimestreProvaPaulistaParaCopia(params: {
     "",
   ];
 
+  const conteudosJaExibidos = new Set<string>();
+
   grupos.forEach((g) => {
     const pp = g.provaPaulista;
     const pesoTexto = pp
@@ -2281,19 +2896,48 @@ export function formatarResumoBimestreProvaPaulistaParaCopia(params: {
     linhas.push(`${g.aprendizagemEssencial}`);
     linhas.push(`  • Escopo: ${g.aulasCount} ${g.aulasCount === 1 ? "aula" : "aulas"} | Prova Paulista: ${pesoTexto}`);
     if (pp) {
-      const todosDesc = [...pp.prioridade1, ...pp.prioridade2, ...pp.prioridade3];
-      if (todosDesc.length > 0) {
-        const descStr = todosDesc
-          .map((d) => `[P${d.prioridade}] ${d.codigo ? `${d.codigo}: ` : ""}${d.descricao}`)
-          .join(" | ");
-        linhas.push(`  • Descritores: ${descStr}`);
+      const resumoCurto = formatarResumoCurtoDescritoresAE(pp);
+      if (resumoCurto) {
+        linhas.push(`  • Descritores: ${resumoCurto}`);
       }
-      if (pp.conteudosAvaliados.length > 0) {
-        linhas.push(`  • Conteúdos Avaliados: ${pp.conteudosAvaliados.join("; ")}`);
+      const conteudosNovos = pp.conteudosAvaliados.filter((c) => {
+        const chave = normalizarCabecalho(c).replace(/\.+$/, "");
+        if (!chave || conteudosJaExibidos.has(chave)) return false;
+        conteudosJaExibidos.add(chave);
+        return true;
+      });
+      if (conteudosNovos.length > 0) {
+        linhas.push("  • Conteúdos Avaliados:");
+        conteudosNovos.forEach((c) => linhas.push(`    - ${c}`));
       }
     }
     linhas.push("");
   });
+
+  const consolidado = consolidarDescritoresUnicosPorPrioridade(grupos);
+  if (consolidado.todos.length > 0) {
+    linhas.push(
+      consolidado.ehEnemProvao
+        ? "HABILIDADES PRIORITÁRIAS CONSOLIDADAS (SEM REPETIÇÃO):"
+        : "DESCRITORES PRIORITÁRIOS CONSOLIDADOS (SEM REPETIÇÃO):"
+    );
+    const adicionarBloco = (titulo: string, lista: DescritorConsolidadoItem[]) => {
+      if (lista.length === 0) return;
+      linhas.push(`• ${titulo}:`);
+      lista.forEach((d) => {
+        const refAEs = formatarReferenciaAEs(d);
+        if (d.codigo) {
+          const cod = `${d.nivel ? `${d.nivel} - ` : ""}${d.codigo}`;
+          linhas.push(`  - ${cod} (${refAEs}): ${d.descricao}`);
+        } else {
+          linhas.push(`  - (${refAEs}) ${d.descricao}`);
+        }
+      });
+    };
+    adicionarBloco("Prioridade 1 (Alta)", consolidado.prioridade1);
+    adicionarBloco("Prioridade 2 (Média)", consolidado.prioridade2);
+    adicionarBloco("Prioridade 3 (Complementar)", consolidado.prioridade3);
+  }
 
   return linhas.join("\n").trim();
 }
@@ -2395,4 +3039,68 @@ export function agruparPorAprendizagemEssencial(
   });
 
   return grupos;
+}
+
+/**
+ * Extrai todos os Anos Escolares / Séries disponíveis nas abas de currículo (Escopo)
+ * das URLs configuradas, opcionalmente priorizando a disciplina selecionada.
+ */
+export async function obterAnosEscopoDeUrls(
+  urls: string[],
+  componenteCurricular?: string
+): Promise<string[]> {
+  const urlsUnicas = Array.from(
+    new Set(urls.map((u) => (u || "").trim()).filter(Boolean))
+  );
+  if (urlsUnicas.length === 0) return [];
+
+  const anosSet = new Set<string>();
+
+  await Promise.all(
+    urlsUnicas.map(async (rawUrl) => {
+      try {
+        const targetUrl = normalizarUrlPlanilha(rawUrl);
+        if (!targetUrl) return;
+        const planilha = await obterPlanilha(targetUrl);
+        if (!planilha || !planilha.sheetNames.length) return;
+
+        let abasAlvo: string[] = [];
+        if (componenteCurricular) {
+          const abaDisc = encontrarAbaDisciplina(planilha.sheetNames, componenteCurricular);
+          if (abaDisc) abasAlvo = [abaDisc];
+        }
+        if (abasAlvo.length === 0) {
+          abasAlvo = planilha.sheetNames
+            .filter((nome) => !ehAbaProvaPaulista(nome))
+            .slice(0, 6);
+        }
+
+        abasAlvo.forEach((aba) => {
+          const rows = planilha.sheets[aba];
+          if (!rows || rows.length < 2) return;
+          const cols = mapearColunasCurriculo(rows);
+          if (cols.ano < 0) return;
+
+          rows.slice(cols.headerIdx + 1).forEach((r) => {
+            if (!Array.isArray(r)) return;
+            const anoCelula = lerCelulaTexto(r, cols.ano);
+            if (!anoCelula) return;
+            const rotulo = normalizarRotuloAnoDisponivel(anoCelula);
+            if (rotulo && /[1-9]/.test(rotulo)) {
+              anosSet.add(rotulo);
+            }
+          });
+        });
+      } catch {
+        // Falha silenciosa para não bloquear a tela de Identificação
+      }
+    })
+  );
+
+  return Array.from(anosSet).sort((a, b) => {
+    const segA = detectarSegmentoEscolar(a) === "em" ? 1 : 0;
+    const segB = detectarSegmentoEscolar(b) === "em" ? 1 : 0;
+    if (segA !== segB) return segA - segB;
+    return a.localeCompare(b, "pt-BR", { numeric: true });
+  });
 }
