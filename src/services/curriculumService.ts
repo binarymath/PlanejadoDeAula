@@ -690,7 +690,74 @@ function extrairDisciplinaDaAbaProvaPaulista(nomeAba: string): string | null {
     limpo = entreParenteses[1].trim();
   }
   limpo = limpo.replace(/^(?:de|da|do)\s+/i, "").trim();
-  return limparSufixoCodigoDisciplina(limpo) || null;
+  const extraido = limparSufixoCodigoDisciplina(limpo);
+  return extraido ? extraido.toLocaleUpperCase("pt-BR") : null;
+}
+
+/**
+ * Formata o nome de uma aba para exibição garantindo que o nome da disciplina apareça em CAIXA ALTA
+ * (ex.: "Escopo-Arte" -> "Escopo-ARTE", "Prova Paulista - Arte" -> "Prova Paulista - ARTE", "Arte" -> "ARTE").
+ */
+export function formatarRotuloAbaDisciplina(nomeAba: string): string {
+  const bruto = String(nomeAba ?? "").trim();
+  if (!bruto) return "";
+
+  const extraidaEscopo = extrairNomeDisciplinaDaAbaEscopo(bruto, true);
+  if (extraidaEscopo) {
+    if (!extraidaEscopo.explicitaEscopo) {
+      return bruto.toLocaleUpperCase("pt-BR");
+    }
+    const matchPref = bruto.match(REGEX_ABA_ESCOPO);
+    if (matchPref && matchPref[1]) {
+      const idx = bruto.lastIndexOf(matchPref[1]);
+      if (idx >= 0) {
+        return (
+          bruto.slice(0, idx) +
+          matchPref[1].toLocaleUpperCase("pt-BR") +
+          bruto.slice(idx + matchPref[1].length)
+        );
+      }
+    }
+    const matchSuf = bruto.match(REGEX_ABA_ESCOPO_SUFIXO);
+    if (matchSuf && matchSuf[1]) {
+      const idx = bruto.indexOf(matchSuf[1]);
+      if (idx >= 0) {
+        return (
+          bruto.slice(0, idx) +
+          matchSuf[1].toLocaleUpperCase("pt-BR") +
+          bruto.slice(idx + matchSuf[1].length)
+        );
+      }
+    }
+  }
+
+  const discPP = extrairDisciplinaDaAbaProvaPaulista(bruto);
+  if (discPP) {
+    const matchPref = bruto.match(REGEX_ABA_PROVA_PAULISTA);
+    if (matchPref && matchPref[1]) {
+      const idx = bruto.lastIndexOf(matchPref[1]);
+      if (idx >= 0) {
+        return (
+          bruto.slice(0, idx) +
+          matchPref[1].toLocaleUpperCase("pt-BR") +
+          bruto.slice(idx + matchPref[1].length)
+        );
+      }
+    }
+    const matchSuf = bruto.match(REGEX_ABA_PROVA_PAULISTA_SUFIXO);
+    if (matchSuf && matchSuf[1]) {
+      const idx = bruto.indexOf(matchSuf[1]);
+      if (idx >= 0) {
+        return (
+          bruto.slice(0, idx) +
+          matchSuf[1].toLocaleUpperCase("pt-BR") +
+          bruto.slice(idx + matchSuf[1].length)
+        );
+      }
+    }
+  }
+
+  return bruto;
 }
 
 function encontrarAbaProvaPaulistaDisciplina(
@@ -1300,7 +1367,7 @@ function lerResumoProvaPaulista(
   );
 
   return {
-    abaUtilizada: abaPP,
+    abaUtilizada: formatarRotuloAbaDisciplina(abaPP),
     origem: "aba_prova_paulista",
     totalQuestoesProva,
     somaQuestoesCalculada: somaQuestoes,
@@ -1476,7 +1543,7 @@ function sintetizarResumoProvaPaulistaDasAulas(
   if (totalAEsVinculadas === 0) return undefined;
 
   return {
-    abaUtilizada,
+    abaUtilizada: formatarRotuloAbaDisciplina(abaUtilizada),
     origem: "colunas_escopo",
     totalQuestoesProva: 0,
     somaQuestoesCalculada: 0,
@@ -1990,11 +2057,11 @@ async function carregarCurriculoDetalhado(
       if (!abaDisciplina) {
         if (opcoes.somenteAbaEscopo && resultadoBusca.possuiAbasEscopo) {
           throw new Error(
-            `Não foi encontrada uma aba "Escopo - ${limparSufixoCodigoDisciplina(componenteCurricular)}" para esta disciplina. Abas de Escopo disponíveis: ${resultadoBusca.abasEscopoDisponiveis.join(", ")}.`
+            `Não foi encontrada uma aba "Escopo - ${limparSufixoCodigoDisciplina(componenteCurricular).toLocaleUpperCase("pt-BR")}" para esta disciplina. Abas de Escopo disponíveis: ${resultadoBusca.abasEscopoDisponiveis.map(formatarRotuloAbaDisciplina).join(", ")}.`
           );
         }
         throw new Error(
-          `Não foi encontrada uma aba para a disciplina "${componenteCurricular}". Abas disponíveis: ${planilha.sheetNames.join(", ")}.`
+          `Não foi encontrada uma aba para a disciplina "${componenteCurricular.toLocaleUpperCase("pt-BR")}". Abas disponíveis: ${planilha.sheetNames.map(formatarRotuloAbaDisciplina).join(", ")}.`
         );
       }
     }
@@ -2160,7 +2227,7 @@ async function carregarCurriculoDetalhado(
       return {
         aulas: itens,
         aulasSemAE,
-        abaUtilizada: sheetName,
+        abaUtilizada: formatarRotuloAbaDisciplina(sheetName),
         anosDisponiveis,
         bimestresDisponiveis,
         possuiAbaProvaPaulista,
@@ -2872,15 +2939,23 @@ export function formatarResumoBimestreProvaPaulistaParaCopia(params: {
   grupos: GrupoAprendizagemEssencial[];
 }): string {
   const { disciplina, ano, bimestre, abaEscopo, resumoPP, grupos } = params;
-  const cabecalho = [disciplina, ano, bimestre].filter(Boolean).join(" · ");
+  const cabecalho = [
+    disciplina ? disciplina.toLocaleUpperCase("pt-BR") : "",
+    ano,
+    bimestre,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const abaEscopoFormatada = formatarRotuloAbaDisciplina(abaEscopo);
+  const abaPPFormatada = resumoPP ? formatarRotuloAbaDisciplina(resumoPP.abaUtilizada) : "";
   const detalhePP = resumoPP
     ? resumoPP.totalQuestoesProva > 0
-      ? ` ↔ Prova Paulista: ${resumoPP.abaUtilizada} (${resumoPP.totalQuestoesProva} questões)`
-      : ` · Matriz avaliativa: ${resumoPP.abaUtilizada}`
+      ? ` ↔ Prova Paulista: ${abaPPFormatada} (${resumoPP.totalQuestoesProva} questões)`
+      : ` · Matriz avaliativa: ${abaPPFormatada}`
     : "";
   const linhas: string[] = [
     `CRUZAMENTO CURRICULAR — ${cabecalho || "Escopo × Prova Paulista"}`,
-    `Escopo: ${abaEscopo}${detalhePP}`,
+    `Escopo: ${abaEscopoFormatada}${detalhePP}`,
     "",
   ];
 

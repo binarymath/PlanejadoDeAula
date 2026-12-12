@@ -595,11 +595,60 @@ export function restaurarBackupCompleto(
     throw new Error("Arquivo ou texto JSON inválido.");
   }
 
-  // 1. Salva a configuração JSON
-  localStorage.setItem(STORAGE_KEYS.CONFIG_JSON, JSON.stringify(backup, null, 2));
+  const normalizarMapaDisciplinas = (obj: any): Record<string, string> | undefined => {
+    if (!obj || typeof obj !== "object") return obj;
+    const resultado: Record<string, string> = {};
+    Object.entries(obj).forEach(([k, v]) => {
+      const chave = limparNomeComponente(k);
+      if (chave && typeof v === "string") {
+        if (!resultado[chave] || v.trim()) {
+          resultado[chave] = v;
+        }
+      }
+    });
+    return resultado;
+  };
+
+  const backupNormalizado = {
+    ...backup,
+    ...(backup.planilhas && typeof backup.planilhas === "object"
+      ? {
+          planilhas: {
+            ...backup.planilhas,
+            ...(backup.planilhas.disciplinas
+              ? { disciplinas: normalizarMapaDisciplinas(backup.planilhas.disciplinas) }
+              : {}),
+          },
+        }
+      : {}),
+    ...(backup.planilhasGerais && typeof backup.planilhasGerais === "object"
+      ? {
+          planilhasGerais: {
+            ...backup.planilhasGerais,
+            ...(backup.planilhasGerais.disciplinas
+              ? { disciplinas: normalizarMapaDisciplinas(backup.planilhasGerais.disciplinas) }
+              : {}),
+          },
+        }
+      : {}),
+    ...(backup.disciplinas ? { disciplinas: normalizarMapaDisciplinas(backup.disciplinas) } : {}),
+    ...(backup.planejamento && typeof backup.planejamento === "object"
+      ? {
+          planejamento: {
+            ...backup.planejamento,
+            ...(typeof backup.planejamento.componenteCurricular === "string"
+              ? { componenteCurricular: backup.planejamento.componenteCurricular.toLocaleUpperCase("pt-BR") }
+              : {}),
+          },
+        }
+      : {}),
+  };
+
+  // 1. Salva a configuração JSON normalizada
+  localStorage.setItem(STORAGE_KEYS.CONFIG_JSON, JSON.stringify(backupNormalizado, null, 2));
 
   // 2. Extrai e salva links de planilhas (incluindo campos separados EF e EM + retrocompatibilidade)
-  const planilhas = backup.planilhas || backup.planilhasGerais;
+  const planilhas = backupNormalizado.planilhas || backupNormalizado.planilhasGerais;
   if (planilhas) {
     const salvarOuLimpar = (chave: string, valor?: string) => {
       if (typeof valor !== "string") return;

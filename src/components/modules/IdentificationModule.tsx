@@ -284,6 +284,15 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     return null;
   }, [disciplinasOficiais, disciplinasVinculadas, data.componenteCurricular, origemDisciplinaSelecionada]);
 
+  // Garante que o componente curricular ativo fique sempre em caixa alta
+  useEffect(() => {
+    if (!data.componenteCurricular) return;
+    const caixaAlta = data.componenteCurricular.toLocaleUpperCase("pt-BR");
+    if (data.componenteCurricular !== caixaAlta) {
+      onChange("componenteCurricular", caixaAlta);
+    }
+  }, [data.componenteCurricular]);
+
   // Busca disciplinas, anos/séries e turmas diretamente nas planilhas conectadas
   const [turmasPlanilha, setTurmasPlanilha] = useState<string[]>([]);
   const [anosPlanilhaCurriculo, setAnosPlanilhaCurriculo] = useState<string[]>([]);
@@ -1236,7 +1245,7 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                   <optgroup label="Disciplinas da Planilha">
                     {disciplinasOficiais.map((item) => (
                       <option key={`oficial_${item.chaveCanonica}`} value={`oficial::${item.nome}`}>
-                        {item.nome}
+                        {item.nome.toLocaleUpperCase("pt-BR")}
                       </option>
                     ))}
                   </optgroup>
@@ -1246,7 +1255,7 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                   <optgroup label="Disciplinas Vinculadas (Sistema / JSON)">
                     {disciplinasVinculadas.map((item) => (
                       <option key={`vinculada_${item.chaveCanonica}`} value={`vinculada::${item.nome}`}>
-                        {item.nome} (Vinculada)
+                        {item.nome.toLocaleUpperCase("pt-BR")} (Vinculada)
                       </option>
                     ))}
                   </optgroup>
@@ -1265,7 +1274,7 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                       key={`chip_vinc_${item.chaveCanonica}`}
                       className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 rounded-md text-slate-700 font-medium"
                     >
-                      <span>{item.nome}</span>
+                      <span>{item.nome.toLocaleUpperCase("pt-BR")}</span>
                       <button
                         type="button"
                         onClick={() =>
