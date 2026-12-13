@@ -103,7 +103,7 @@ export const GuideSuggestionModal: React.FC<GuideSuggestionModalProps> = ({
     },
     {
       chave: "conteudos",
-      titulo: "3. Unidades Temáticas e Conteúdos",
+      titulo: "3. Mapa de Aprendizagens Essenciais",
       descricao: "Todas as AEs do bimestre (incluindo compostas como [AE1/AE2])",
       jaPreenchido: Boolean(data.objetosConhecimento?.trim()),
     },

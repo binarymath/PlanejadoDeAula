@@ -1635,7 +1635,7 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">
-            Unidades Temáticas e Objetos de Conhecimento
+            Mapa de Aprendizagens Essenciais
           </label>
 
           {/* Opções opcionais de enriquecimento do texto gerado */}

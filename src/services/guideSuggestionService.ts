@@ -760,7 +760,7 @@ export async function gerarSugestaoGuiaCompleto(
       camposAtualizados.objetosConhecimento = curriculoResult.texto;
       relatorio.push({
         idAba: "conteudos",
-        titulo: "3. Unidades Temáticas e Conteúdos",
+        titulo: "3. Mapa de Aprendizagens Essenciais",
         campo: "objetosConhecimento",
         aplicado: true,
         preservado: false,
@@ -770,7 +770,7 @@ export async function gerarSugestaoGuiaCompleto(
     } else {
       relatorio.push({
         idAba: "conteudos",
-        titulo: "3. Unidades Temáticas e Conteúdos",
+        titulo: "3. Mapa de Aprendizagens Essenciais",
         campo: "objetosConhecimento",
         aplicado: false,
         preservado: true,
