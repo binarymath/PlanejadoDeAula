@@ -3,6 +3,7 @@ import { Download, X, Printer, FileText } from "lucide-react";
 import { LessonPlanState } from "../../types/lessonPlan";
 import { getBimesterTitles } from "../../utils/bimesterHelper";
 import { formatarPorcentagem2Casas } from "../../services/googleSheetsService";
+import { converterUrlGoogleDrive } from "../../utils/imageHelper";
 
 function formatDateBR(dateStr?: string): string {
   if (!dateStr) return "__/__/____";
@@ -33,7 +34,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const logoSrc = (data.logoEscolaBase64 || "").trim() || (data.logoEscolaUrl || "").trim();
+  const logoSrc =
+    (data.logoEscolaBase64 || "").trim() ||
+    converterUrlGoogleDrive((data.logoEscolaUrl || "").trim());
   const hasLogo = Boolean(logoSrc);
   const nomeEscolaPreenchido = (data.nomeEscola || "").trim();
   const exibirLinhaEscola = Boolean(nomeEscolaPreenchido) || !hasLogo;

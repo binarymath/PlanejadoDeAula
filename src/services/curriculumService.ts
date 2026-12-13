@@ -2484,6 +2484,230 @@ export async function obterCurriculoEscopoDetalhado(
   });
 }
 
+export interface CurriculoBimestreEscopo {
+  bimestre: string;
+  bimestreNumero: string;
+  aulas: AulaCurriculoItem[];
+  gruposAE: GrupoAprendizagemEssencial[];
+  provaPaulista?: ResumoProvaPaulista;
+}
+
+export interface ResultadoCurriculoAnualEscopo {
+  abaUtilizada: string;
+  bimestreAtual: string;
+  bimestres: Record<string, CurriculoBimestreEscopo>;
+}
+
+/**
+ * Lê todos os bimestres disponíveis do ano escolar ativo a partir da mesma planilha
+ * de Escopo + Prova Paulista já em cache (sem downloads adicionais), para permitir o
+ * cruzamento dos descritores diagnósticos (Sessão 2) com o Mapa de Aprendizagens (Sessão 3).
+ */
+export async function obterCurriculoEscopoAnualPorBimestre(
+  anoTexto: string,
+  bimestreTexto: string,
+  customUrl?: string,
+  componenteCurricular?: string,
+  opcoes?: { forcarAtualizacao?: boolean; urlsAlternativasProvaPaulista?: string[] }
+): Promise<ResultadoCurriculoAnualEscopo | null> {
+  const componente = (componenteCurricular || "").trim();
+  const rawUrl = (customUrl || CURRICULO_XLSX_URL).trim();
+  const targetUrl = normalizarUrlPlanilha(rawUrl);
+  if (!componente || !targetUrl) return null;
+
+  const anoNorm = anoTexto || "";
+  const abaAno = anoNorm.trim() ? normalizarRotuloAnoDisponivel(anoNorm) : "6º Ano";
+  const bimNorm = bimestreTexto || "1º Bimestre";
+  const bimAtualNum = bimNorm.match(/([1234])/)?.[1] || "1";
+  const bimestreAtual = `${bimAtualNum}º Bimestre`;
+
+  let planilha: PlanilhaParseada | null = null;
+  try {
+    planilha = await obterPlanilha(targetUrl, {
+      forcar: Boolean(opcoes?.forcarAtualizacao),
+    });
+  } catch {
+    return null;
+  }
+  if (!planilha) return null;
+
+  const buscaEscopo = encontrarAbaEscopoDisciplina(planilha.sheetNames, componente);
+  let abaDisciplina: string | undefined;
+  if (buscaEscopo.abasEscopoDisponiveis.length > 0) {
+    abaDisciplina = buscaEscopo.abaEncontrada;
+  } else {
+    const abasNaoPP = planilha.sheetNames.filter((n) => !ehAbaProvaPaulista(n));
+    abaDisciplina = encontrarAbaDisciplina(abasNaoPP, componente);
+  }
+  if (!abaDisciplina) return null;
+
+  const rows = planilha.sheets[abaDisciplina];
+  if (!rows || rows.length === 0) return null;
+
+  const cols = mapearColunasCurriculo(rows);
+  const aulasPorBimNumero = new Map<string, AulaCurriculoItem[]>();
+  const anosSet = new Set<string>();
+  const bimestresSet = new Set<string>();
+
+  let ultimoAnoEscopo = "";
+  let ultimoBimEscopo = "";
+
+  rows.slice(cols.headerIdx + 1).forEach((r, idx) => {
+    if (!Array.isArray(r) || !r.some((c) => String(c ?? "").trim() !== "")) return;
+
+    const anoCelula = lerCelulaTexto(r, cols.ano);
+    const bimCelula = lerCelulaTexto(r, cols.bimestre);
+
+    if (anoCelula) {
+      if (anoCelula !== ultimoAnoEscopo) {
+        ultimoAnoEscopo = anoCelula;
+        if (!bimCelula) {
+          ultimoBimEscopo = "";
+        }
+      }
+    }
+    if (bimCelula) {
+      ultimoBimEscopo = bimCelula;
+    }
+
+    const anoRow = anoCelula || ultimoAnoEscopo;
+    const bimRow = bimCelula || ultimoBimEscopo;
+
+    if (anoRow) anosSet.add(normalizarRotuloAnoDisponivel(anoRow));
+    if (bimRow) bimestresSet.add(normalizarRotuloBimestreDisponivel(bimRow));
+
+    const anoCompativel = anoRow ? correspondeAnoEscolar(anoRow, anoNorm) : !anoNorm.trim();
+    if (!anoCompativel) return;
+
+    const bimNumMatch = bimRow.match(/([1-4])/);
+    if (!bimNumMatch) return;
+    const bimNum = bimNumMatch[1];
+
+    const numeroBruto = lerCelulaTexto(r, cols.numeroAula);
+    const numeroMatch = numeroBruto.match(/\d+/);
+    const numeroAula = numeroMatch ? Number(numeroMatch[0]) : idx + 1;
+    let tituloAula = lerCelulaTexto(r, cols.tituloAula);
+    let conteudo = lerCelulaTexto(r, cols.conteudo);
+
+    if (!tituloAula && conteudo.includes(" — ")) {
+      const idxSep = conteudo.indexOf(" — ");
+      const parteTitulo = conteudo.slice(0, idxSep).trim();
+      const parteConteudo = conteudo.slice(idxSep + 3).trim();
+      if (parteTitulo && parteConteudo) {
+        tituloAula = parteTitulo;
+        conteudo = parteConteudo;
+      }
+    }
+
+    const item: AulaCurriculoItem = {
+      id: `${abaDisciplina}_${idx + 1}`,
+      anoEscolar: anoRow || abaAno,
+      bimestre: `${bimNum}º Bimestre`,
+      aula: numeroAula,
+      tituloAula: tituloAula || undefined,
+      conteudo,
+      objetivos: lerCelulaTexto(r, cols.objetivos),
+      habilidades: lerCelulaTexto(r, cols.habilidades),
+      aprendizagemEssencial: lerCelulaTexto(r, cols.aprendizagemEssencial),
+      descritorSaresp: lerCelulaTexto(r, cols.descritorSaresp),
+      prioridadeDescritor: lerCelulaTexto(r, cols.prioridadeDescritor) || undefined,
+      codigoDescritor: lerCelulaTexto(r, cols.codigoDescritor) || undefined,
+    };
+
+    const lista = aulasPorBimNumero.get(bimNum) || [];
+    lista.push(item);
+    aulasPorBimNumero.set(bimNum, lista);
+  });
+
+  if (aulasPorBimNumero.size === 0) {
+    return {
+      abaUtilizada: formatarRotuloAbaDisciplina(abaDisciplina),
+      bimestreAtual,
+      bimestres: {},
+    };
+  }
+
+  const anosDisponiveis = Array.from(anosSet).sort((a, b) =>
+    a.localeCompare(b, "pt-BR", { numeric: true })
+  );
+  const bimestresDisponiveis = Array.from(bimestresSet).sort((a, b) =>
+    a.localeCompare(b, "pt-BR", { numeric: true })
+  );
+
+  // Carrega eventuais planilhas alternativas da Prova Paulista no máximo 1 vez
+  const planilhasAltPP: PlanilhaParseada[] = [];
+  const temAbaPPNaPrincipal = Boolean(
+    encontrarAbaProvaPaulistaDisciplina(planilha.sheetNames, componente)
+  );
+  if (!temAbaPPNaPrincipal && opcoes?.urlsAlternativasProvaPaulista?.length) {
+    const vistas = new Set<string>([targetUrl]);
+    for (const rawAlt of opcoes.urlsAlternativasProvaPaulista) {
+      const urlAlt = normalizarUrlPlanilha((rawAlt || "").trim());
+      if (!urlAlt || vistas.has(urlAlt)) continue;
+      vistas.add(urlAlt);
+      try {
+        const planilhaAlt = await obterPlanilha(urlAlt, {
+          forcar: Boolean(opcoes.forcarAtualizacao),
+        });
+        if (planilhaAlt) planilhasAltPP.push(planilhaAlt);
+      } catch {
+        // Ignora URLs alternativas indisponíveis
+      }
+    }
+  }
+
+  const bimestres: Record<string, CurriculoBimestreEscopo> = {};
+  const numerosOrdenados = Array.from(aulasPorBimNumero.keys()).sort();
+
+  for (const bimNum of numerosOrdenados) {
+    const aulasBim = aulasPorBimNumero.get(bimNum) || [];
+    const rotuloBim = `${bimNum}º Bimestre`;
+
+    let provaPaulista = lerResumoProvaPaulista(planilha, componente, anoNorm, bimNum);
+    if ((!provaPaulista || provaPaulista.totalAEsVinculadas === 0) && planilhasAltPP.length > 0) {
+      for (const planilhaAlt of planilhasAltPP) {
+        const resumoAlt = lerResumoProvaPaulista(planilhaAlt, componente, anoNorm, bimNum);
+        if (resumoAlt && resumoAlt.totalAEsVinculadas > 0) {
+          provaPaulista = resumoAlt;
+          break;
+        }
+      }
+    }
+    if ((!provaPaulista || provaPaulista.totalAEsVinculadas === 0) && aulasBim.length > 0) {
+      const sintetizado = sintetizarResumoProvaPaulistaDasAulas(
+        aulasBim,
+        abaDisciplina,
+        anosDisponiveis,
+        bimestresDisponiveis
+      );
+      if (sintetizado) {
+        provaPaulista = sintetizado;
+      }
+    }
+
+    const gruposBase = agruparPorAprendizagemEssencial(aulasBim);
+    const gruposAE =
+      provaPaulista && provaPaulista.totalAEsVinculadas > 0
+        ? vincularProvaPaulistaAosGrupos(gruposBase, provaPaulista)
+        : gruposBase;
+
+    bimestres[rotuloBim] = {
+      bimestre: rotuloBim,
+      bimestreNumero: bimNum,
+      aulas: aulasBim,
+      gruposAE,
+      provaPaulista:
+        provaPaulista && provaPaulista.totalAEsVinculadas > 0 ? provaPaulista : undefined,
+    };
+  }
+
+  return {
+    abaUtilizada: formatarRotuloAbaDisciplina(abaDisciplina),
+    bimestreAtual,
+    bimestres,
+  };
+}
+
 /**
  * Obtém todas as aulas do ano e bimestre informados,
  * primeiro tentando a planilha online caso configurada (com fallback instantâneo no catálogo local).

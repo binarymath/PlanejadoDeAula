@@ -854,28 +854,6 @@ export const ThematicUnitModule: React.FC<ThematicUnitModuleProps> = ({
                     <span className="font-bold text-slate-700 uppercase text-[11px] tracking-wide">
                       Links das Planilhas (Escopo + Prova Paulista)
                     </span>
-                    <span
-                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                        segmentoEfetivo === "ef"
-                          ? "bg-indigo-50 text-indigo-800 border-indigo-200"
-                          : urlPlanilhaEF.trim()
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            : "bg-slate-100 text-slate-500 border-slate-200"
-                      }`}
-                    >
-                      EF: {urlPlanilhaEF.trim() ? (segmentoEfetivo === "ef" ? "Ativa" : "Configurada") : "Não configurada"}
-                    </span>
-                    <span
-                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                        segmentoEfetivo === "em"
-                          ? "bg-indigo-50 text-indigo-800 border-indigo-200"
-                          : urlPlanilhaEM.trim()
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            : "bg-slate-100 text-slate-500 border-slate-200"
-                      }`}
-                    >
-                      EM: {urlPlanilhaEM.trim() ? (segmentoEfetivo === "em" ? "Ativa" : "Configurada") : "Não configurada"}
-                    </span>
                   </div>
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
                     <span>{linksPlanilhasAbertos ? "Recolher links" : "Expandir links"}</span>

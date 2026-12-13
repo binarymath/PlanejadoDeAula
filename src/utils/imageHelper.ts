@@ -3,55 +3,110 @@
  */
 
 /**
- * Converte qualquer link de compartilhamento do Google Drive para link direto de imagem.
+ * Extrai o ID do arquivo a partir de qualquer formato conhecido de URL do Google Drive.
+ */
+export function extrairIdGoogleDrive(url: string): string | null {
+  const urlLimpa = (url || "").trim();
+  if (!urlLimpa) return null;
+
+  // 1. Padrão: /file/d/ID/...
+  const matchFileD = urlLimpa.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (matchFileD?.[1]) return matchFileD[1];
+
+  // 2. Padrão: id=ID (open?id=, uc?id=, thumbnail?id=, download?id=)
+  const matchIdParam = urlLimpa.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (matchIdParam?.[1] && /google\.com|googleusercontent\.com/i.test(urlLimpa)) {
+    return matchIdParam[1];
+  }
+
+  // 3. Padrão: lh3.googleusercontent.com/d/ID (com ou sem sufixo =w1000/=s1000)
+  const matchLh3 = urlLimpa.match(/googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
+  if (matchLh3?.[1]) return matchLh3[1];
+
+  return null;
+}
+
+/**
+ * Converte qualquer link de compartilhamento do Google Drive para link direto de imagem
+ * no domínio lh3.googleusercontent.com (retorna HTTP 200 direto com Access-Control-Allow-Origin: *,
+ * evitando o redirecionamento 302 sem CORS de drive.google.com/thumbnail).
+ *
  * Formatos suportados:
  * - https://drive.google.com/file/d/FILE_ID/view?usp=sharing
+ * - https://drive.google.com/file/d/FILE_ID/view?usp=drive_link
  * - https://drive.google.com/open?id=FILE_ID
  * - https://drive.google.com/uc?id=FILE_ID
+ * - https://drive.google.com/thumbnail?id=FILE_ID&sz=w1000
  * - https://lh3.googleusercontent.com/d/FILE_ID
  */
 export function converterUrlGoogleDrive(url: string): string {
   const urlLimpa = url.trim();
   if (!urlLimpa) return "";
 
-  // 1. Padrão: /file/d/ID/...
-  const matchFileD = urlLimpa.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-  if (matchFileD && matchFileD[1]) {
-    return `https://drive.google.com/thumbnail?id=${matchFileD[1]}&sz=w1000`;
-  }
-
-  // 2. Padrão: id=ID ou open?id=ID ou uc?id=ID
-  const matchIdParam = urlLimpa.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (matchIdParam && matchIdParam[1]) {
-    return `https://drive.google.com/thumbnail?id=${matchIdParam[1]}&sz=w1000`;
-  }
-
-  // 3. Padrão: lh3.googleusercontent.com/d/ID
-  const matchLh3 = urlLimpa.match(/googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
-  if (matchLh3 && matchLh3[1]) {
-    return `https://drive.google.com/thumbnail?id=${matchLh3[1]}&sz=w1000`;
+  const fileId = extrairIdGoogleDrive(urlLimpa);
+  if (fileId) {
+    return `https://lh3.googleusercontent.com/d/${fileId}=w1000`;
   }
 
   return urlLimpa;
 }
 
-/**
- * Converte uma URL de imagem (ou Google Drive, ou link web comum) para Base64 Data URI
- * utilizando HTML Image e Canvas para evitar restrições de CORS direto de fetch quando possível.
- */
-export async function urlParaBase64(url: string): Promise<string> {
-  const directUrl = converterUrlGoogleDrive(url);
-  if (!directUrl) return "";
+function obterUrlsCandidatas(url: string): string[] {
+  const urlLimpa = url.trim();
+  if (!urlLimpa) return [];
 
-  // Se já for data URI, retorna imediatamente
-  if (directUrl.startsWith("data:image/")) {
-    return directUrl;
+  const fileId = extrairIdGoogleDrive(urlLimpa);
+  if (fileId) {
+    return [
+      `https://lh3.googleusercontent.com/d/${fileId}=w1000`,
+      `https://lh3.googleusercontent.com/d/${fileId}`,
+      `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000`,
+    ];
   }
 
-  // 1. Tenta carregar via HTML Image element com crossOrigin anonymous
+  return [urlLimpa];
+}
+
+async function tentarFetchImagem(url: string): Promise<string> {
+  const response = await fetch(url, {
+    mode: "cors",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+  });
+  if (!response.ok) {
+    throw new Error(`Falha HTTP ${response.status}`);
+  }
+
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  if (contentType && !contentType.startsWith("image/")) {
+    throw new Error(`Resposta não é uma imagem (${contentType}).`);
+  }
+
+  const blob = await response.blob();
+  if (!blob.size || (blob.type && !blob.type.startsWith("image/"))) {
+    throw new Error("Conteúdo recebido não é uma imagem válida.");
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const resultado = typeof reader.result === "string" ? reader.result : "";
+      if (resultado.startsWith("data:image/")) {
+        resolve(resultado);
+      } else {
+        reject(new Error("Falha ao converter o arquivo em Base64 de imagem."));
+      }
+    };
+    reader.onerror = () => reject(new Error("Erro ao ler os bytes da imagem."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function tentarCanvasImagem(url: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
 
     img.onload = () => {
       try {
@@ -66,36 +121,46 @@ export async function urlParaBase64(url: string): Promise<string> {
         const dataUrl = canvas.toDataURL("image/png");
         resolve(dataUrl);
       } catch (err) {
-        // Se falhar (ex: taint de canvas por CORS restrito), tenta via fetch ou fallback
-        tentarFetchDireto(directUrl).then(resolve).catch(reject);
+        reject(err);
       }
     };
 
     img.onerror = () => {
-      // Se falhar o carregamento via tag Image, tenta fetch direto
-      tentarFetchDireto(directUrl).then(resolve).catch(reject);
+      reject(new Error("Falha ao carregar imagem via elemento HTML Image."));
     };
 
-    img.src = directUrl;
+    img.src = url;
   });
 }
 
-async function tentarFetchDireto(url: string): Promise<string> {
-  try {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Falha HTTP ${response.status}`);
-    const blob = await response.blob();
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        resolve(reader.result as string);
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  } catch (err: any) {
-    throw new Error(
-      "Não foi possível converter a imagem. Certifique-se de que o arquivo no Google Drive esteja com o compartilhamento definido para 'Qualquer pessoa com o link'."
-    );
+/**
+ * Converte uma URL de imagem (Google Drive ou link web direto) para Base64 Data URI.
+ * Para Google Drive, usa diretamente lh3.googleusercontent.com/d/ID=w1000 (CORS liberado),
+ * preservando formato e transparência via fetch e usando Canvas como fallback.
+ */
+export async function urlParaBase64(url: string): Promise<string> {
+  const urlLimpa = (url || "").trim();
+  if (!urlLimpa) return "";
+
+  if (urlLimpa.startsWith("data:image/")) {
+    return urlLimpa;
   }
+
+  const candidatas = obterUrlsCandidatas(urlLimpa);
+
+  for (const candidata of candidatas) {
+    try {
+      return await tentarFetchImagem(candidata);
+    } catch {
+      try {
+        return await tentarCanvasImagem(candidata);
+      } catch {
+        // Tenta a próxima URL candidata
+      }
+    }
+  }
+
+  throw new Error(
+    "Não foi possível converter a imagem. Certifique-se de que o arquivo no Google Drive esteja com o compartilhamento definido para 'Qualquer pessoa com o link' e seja uma imagem válida (PNG, JPG, WebP)."
+  );
 }

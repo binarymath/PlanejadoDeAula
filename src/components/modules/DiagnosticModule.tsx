@@ -15,6 +15,7 @@ import {
   GitCompare,
   Target,
   ShieldAlert,
+  BookOpen,
 } from "lucide-react";
 import { LessonPlanState } from "../../types/lessonPlan";
 import { getBimesterTitles } from "../../utils/bimesterHelper";
@@ -40,7 +41,18 @@ import {
 import {
   STORAGE_KEYS,
   obterUrlsDiagnosticoPorSegmento,
+  obterUrlCurriculoPorSegmento,
+  obterTodasUrlsCurriculoConfiguradas,
 } from "../../services/configLinksService";
+import {
+  obterCurriculoEscopoAnualPorBimestre,
+  ResultadoCurriculoAnualEscopo,
+} from "../../services/curriculumService";
+import {
+  indexarCurriculoParaDiagnostico,
+  vincularDescritorAoCurriculo,
+  ResultadoVinculoCurriculoDescritor,
+} from "../../services/diagnosticCurriculumMatcher";
 import { Link, CheckCircle2 } from "lucide-react";
 
 interface DiagnosticModuleProps {
@@ -103,6 +115,10 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
   const [habilidadesPrevencao, setHabilidadesPrevencao] = useState<DescritorHabilidade[]>([]);
   const [carregandoPrevencao, setCarregandoPrevencao] = useState<boolean>(false);
 
+  // Estado do Mapa de Aprendizagens (Sessão 3) carregado silenciosamente do cache compartilhado
+  const [curriculoEscopoAnual, setCurriculoEscopoAnual] =
+    useState<ResultadoCurriculoAnualEscopo | null>(null);
+
   // Segmento escolar ativo detectado na Identificação ("ef" ou "em")
   const segmentoAtivo = useMemo<SegmentoEscolar | null>(() => {
     const primeiraTurmaBruta =
@@ -112,6 +128,96 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
       extrairSegmentoEscolar(primeiraTurmaBruta)
     );
   }, [data.anoEscolar, data.turmas]);
+
+  const anoEscolarCurriculo = useMemo(() => {
+    if (data.anoEscolar && data.anoEscolar.trim()) return data.anoEscolar.trim();
+    const primeira = (data.turmas || []).find((t) => t.nome.trim().length > 0)?.nome || "";
+    return primeira.trim();
+  }, [data.anoEscolar, data.turmas]);
+
+  // Carrega em background o Escopo + Prova Paulista da Sessão 3 (reaproveitando o cache compartilhado)
+  useEffect(() => {
+    let ativo = true;
+
+    const carregarCurriculoSessao3 = async () => {
+      const urlCurriculo = obterUrlCurriculoPorSegmento(segmentoAtivo);
+      if (!urlCurriculo || !data.componenteCurricular.trim()) {
+        if (ativo) setCurriculoEscopoAnual(null);
+        return;
+      }
+
+      try {
+        const resultado = await obterCurriculoEscopoAnualPorBimestre(
+          anoEscolarCurriculo,
+          data.bimestre || "1º Bimestre",
+          urlCurriculo,
+          data.componenteCurricular,
+          {
+            urlsAlternativasProvaPaulista: obterTodasUrlsCurriculoConfiguradas(segmentoAtivo),
+          }
+        );
+        if (ativo) {
+          setCurriculoEscopoAnual(resultado);
+        }
+      } catch {
+        if (ativo) {
+          setCurriculoEscopoAnual(null);
+        }
+      }
+    };
+
+    carregarCurriculoSessao3();
+    window.addEventListener("storage_links_updated", carregarCurriculoSessao3);
+    window.addEventListener("storage", carregarCurriculoSessao3);
+    return () => {
+      ativo = false;
+      window.removeEventListener("storage_links_updated", carregarCurriculoSessao3);
+      window.removeEventListener("storage", carregarCurriculoSessao3);
+    };
+  }, [anoEscolarCurriculo, data.bimestre, data.componenteCurricular, segmentoAtivo]);
+
+  const indiceCurriculo = useMemo(
+    () => indexarCurriculoParaDiagnostico(curriculoEscopoAnual),
+    [curriculoEscopoAnual]
+  );
+
+  // Pré-calcula o vínculo com as aulas previstas da Sessão 3 indexado por descrição (evita colisão de ID entre Atual e Anterior)
+  const vinculosCurriculoPorDescricao = useMemo(() => {
+    const mapa = new Map<string, ResultadoVinculoCurriculoDescritor>();
+    if (!indiceCurriculo) return mapa;
+    const todos = [...descritores, ...descritoresAnterior, ...habilidadesPrevencao];
+    todos.forEach((d) => {
+      const chave = (d.descricao || "").trim();
+      if (!chave || mapa.has(chave)) return;
+      const res = vincularDescritorAoCurriculo(d, indiceCurriculo);
+      if (res) {
+        mapa.set(chave, res);
+      }
+    });
+    return mapa;
+  }, [indiceCurriculo, descritores, descritoresAnterior, habilidadesPrevencao]);
+
+  // Badge discreto exibido ao lado da matéria indicando bimestre e aulas previstas no Mapa de Aprendizagens
+  const renderBadgeAulasPrevistas = (vinculo?: ResultadoVinculoCurriculoDescritor) => {
+    if (!vinculo) return null;
+    return (
+      <span
+        title={vinculo.tooltipDetalhes}
+        onClick={(e) => e.stopPropagation()}
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-help transition-colors ${
+          vinculo.noBimestreAtual
+            ? "bg-sky-50/70 text-sky-800/90 border-sky-200/80 hover:bg-sky-50"
+            : "bg-slate-50 text-slate-500 border-slate-200/80 hover:bg-slate-100/80"
+        }`}
+      >
+        <BookOpen className="w-2.5 h-2.5 shrink-0 opacity-75" />
+        <span>
+          <span className="font-semibold">Aulas Previstas:</span> ({vinculo.bimestreExibicao} ·{" "}
+          {vinculo.textoAulasCompacto})
+        </span>
+      </span>
+    );
+  };
 
   // Conecta e salva a planilha diagnóstica (Atual ou Anterior) para EF ou EM
   const conectarPlanilhaSegmento = async (
@@ -1609,6 +1715,13 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                                   <p className="text-xs text-slate-800 leading-snug">
                                     {hab.descricao}
                                   </p>
+                                  {vinculosCurriculoPorDescricao.has((hab.descricao || "").trim()) && (
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                      {renderBadgeAulasPrevistas(
+                                        vinculosCurriculoPorDescricao.get((hab.descricao || "").trim())
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -2107,6 +2220,9 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                                   </span>
                                 )}
                                 <span className="text-slate-500 font-medium">{item.componente}</span>
+                                {renderBadgeAulasPrevistas(
+                                  vinculosCurriculoPorDescricao.get((item.descricao || "").trim())
+                                )}
                                 {item.origemMapeada && areaCN && item.afinidadeArea === areaCN && (
                                   <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
                                     Foco em {rotuloAreaCN}

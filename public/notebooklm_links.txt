@@ -11,7 +11,43 @@
 # Linhas iniciadas com "#" ou em branco são ignoradas.
 # ==============================================================================
 
+# --- ENSINO FUNDAMENTAL ---
+Arte - Ensino Fundamental | https://notebook.google.com/notebook/6013ac77-0f3c-41d0-92aa-5b352f8695dd | Caderno de apoio para o Ensino Fundamental com linguagens artísticas, expressão criativa e repertório cultural. | Arte | rosa
+
+Ciências - Ensino Fundamental | https://notebook.google.com/notebook/bd134d8b-890e-404f-b5a4-72237ec2c013 | Caderno de apoio com roteiros investigativos, experimentos e objetos de conhecimento alinhados ao Currículo Paulista. | Ciências | azul
+
+Geografia - Ensino Fundamental | https://notebook.google.com/notebook/4e640714-eb76-43b2-87b9-ab44ddba2fa7 | Caderno de apoio com leitura cartográfica, espaço geográfico, paisagens e análise socioambiental. | Geografia | amarelo
+
+História - Ensino Fundamental | https://notebook.google.com/notebook/4fa806c5-5469-4462-935c-221d2bd4ef47 | Caderno de apoio com fontes históricas, linhas do tempo, processos culturais e atividades contextualizadas. | História | cinza
+
+Língua Inglesa - Ensino Fundamental | https://notebook.google.com/notebook/dc2b2434-9a05-4ba9-b848-9b4d1d86bab8 | Caderno de apoio com leitura, vocabulário essencial e práticas comunicativas graduais em inglês. | Língua Inglesa | roxo
+
+Língua Portuguesa - Ensino Fundamental | https://notebook.google.com/notebook/a4f2d670-930b-4c2e-8b45-76f55ad4326e | Coletânea de textos, desenvolvimento de habilidades leitoras, interpretação e produção escrita. | Língua Portuguesa | roxo
+
 Matemática - 6º ao 9º Ano | https://notebook.google.com/notebook/8f1e8714-23b5-4a21-b587-194891db9bcd | Caderno de apoio com objetos de conhecimento, exercícios graduais e recuperação de aprendizagens. | Matemática | azul
+
+# --- ENSINO MÉDIO ---
+Arte - Ensino Médio | https://notebook.google.com/notebook/0baec544-ab0f-4e6f-8155-c5e523a063ba | Caderno de apoio para o Ensino Médio com linguagens artísticas, repertório cultural e propostas criativas. | Arte | rosa
+
+Biologia - Ensino Médio | https://notebook.google.com/notebook/232e7316-fcc1-4c35-a4ae-8b59c6c5ea83 | Caderno de apoio com objetos de conhecimento de Biologia, investigação científica e questões contextualizadas. | Biologia | azul
+
+Educação Física - Ensino Médio | https://notebook.google.com/notebook/74735f4e-32c9-4408-aaff-7d45bf059a3e | Caderno de apoio com práticas corporais, saúde, esportes e roteiros didáticos para o Ensino Médio. | Educação Física | amarelo
+
+Filosofia - Ensino Médio | https://notebook.google.com/notebook/03078e60-074f-4abf-9a8d-dae886ddb9b2 | Caderno de apoio com correntes filosóficas, análise crítica, textos reflexivos e debates orientados. | Filosofia | roxo
+
+Física - Ensino Médio | https://notebook.google.com/notebook/05e80243-e1c1-46b4-ae95-1b95de78afad | Caderno de apoio com conceitos físicos, resolução de problemas, modelagem e preparação avaliativa. | Física | azul
+
+Geografia - Ensino Médio | https://notebook.google.com/notebook/5e854406-46f1-4297-aaa2-2c14585b1c16 | Caderno de apoio com geopolítica, urbanização, cartografia temática e análise territorial para o Ensino Médio. | Geografia | amarelo
+
+História - Ensino Médio | https://notebook.google.com/notebook/526b2c0b-a04e-4bbc-90b8-c4e78dbab197 | Caderno de apoio com análise de processos históricos, interpretação de fontes e preparação para avaliações externas. | História | cinza
+
+Língua Inglesa - Ensino Médio | https://notebook.google.com/notebook/3cb72929-d0a1-4e20-835c-1977571ae479 | Caderno de apoio com compreensão leitora, vocabulário contextualizado e práticas comunicativas em inglês. | Língua Inglesa | roxo
+
+Matemática - Ensino Médio | https://notebook.google.com/notebook/2639ac56-441a-4dba-9415-6d1d7034f8dc | Caderno de apoio para o Ensino Médio com objetos de conhecimento, exercícios graduais e foco avaliativo. | Matemática | azul
+
+Química - Ensino Médio | https://notebook.google.com/notebook/42e3d541-f0bf-4f63-b993-7e273dc2ce31 | Caderno de apoio com transformações químicas, estrutura da matéria, cálculos e contextualizações práticas. | Química | amarelo
+
+Sociologia - Ensino Médio | https://notebook.google.com/notebook/87155e81-c0f0-4685-9922-a46634941361 | Caderno de apoio com teorias sociológicas, cidadania, cultura e análise de fenômenos sociais contemporâneos. | Sociologia | cinza
 
 # Língua Portuguesa - Ensino Fundamental | https://notebooklm.google.com| Coletânea de textos, desenvolvimento de habilidades leitoras, interpretação e escrita. | Português | roxo
 
