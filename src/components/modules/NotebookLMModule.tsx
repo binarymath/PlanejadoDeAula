@@ -1,23 +1,46 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   ExternalLink,
   BookOpen,
   Sparkles,
   RefreshCw,
-  FileText,
   AlertCircle,
-  HelpCircle,
   FolderOpen,
+  Search,
+  X,
 } from "lucide-react";
 import {
   carregarNotebookLMLinks,
   NotebookLMCardItem,
 } from "../../services/notebooklmService";
 
+type FiltroSegmento = "todos" | "ef" | "em";
+
+function normalizarBusca(texto: string): string {
+  return (texto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function detectarSegmentoCard(card: NotebookLMCardItem): "ef" | "em" | "outro" {
+  const texto = normalizarBusca(`${card.titulo} ${card.descricao} ${card.categoria}`);
+  if (texto.includes("ensino medio") || /\b1ª|2ª|3ª\s*serie\b/.test(texto)) {
+    return "em";
+  }
+  if (texto.includes("ensino fundamental") || /\b[6-9]º?\s*(ao|ano)\b/.test(texto)) {
+    return "ef";
+  }
+  return "outro";
+}
+
 export const NotebookLMModule: React.FC = () => {
   const [cards, setCards] = useState<NotebookLMCardItem[]>([]);
   const [carregando, setCarregando] = useState<boolean>(true);
   const [erro, setErro] = useState<string | null>(null);
+  const [busca, setBusca] = useState<string>("");
+  const [filtroSegmento, setFiltroSegmento] = useState<FiltroSegmento>("todos");
 
   const carregarDados = async () => {
     try {
@@ -35,6 +58,38 @@ export const NotebookLMModule: React.FC = () => {
   useEffect(() => {
     carregarDados();
   }, []);
+
+  const contagensSegmento = useMemo(() => {
+    let ef = 0;
+    let em = 0;
+    cards.forEach((c) => {
+      const seg = detectarSegmentoCard(c);
+      if (seg === "ef") ef++;
+      else if (seg === "em") em++;
+    });
+    return { total: cards.length, ef, em };
+  }, [cards]);
+
+  const cardsFiltrados = useMemo(() => {
+    const termos = normalizarBusca(busca)
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return cards.filter((card) => {
+      if (filtroSegmento !== "todos") {
+        const seg = detectarSegmentoCard(card);
+        if (seg !== filtroSegmento) return false;
+      }
+
+      if (termos.length === 0) return true;
+      const textoCard = normalizarBusca(
+        `${card.titulo} ${card.categoria} ${card.descricao}`
+      );
+      return termos.every((t) => textoCard.includes(t));
+    });
+  }, [cards, busca, filtroSegmento]);
+
+  const temFiltroAtivo = busca.trim().length > 0 || filtroSegmento !== "todos";
 
   // Paleta de temas para o efeito autoadesivo 3D
   const obterEstiloFigurinha = (cor: NotebookLMCardItem["cor"]) => {
@@ -99,22 +154,101 @@ export const NotebookLMModule: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho Limpo em Fundo Branco */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-3">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-gradient-to-tr from-sky-500 to-indigo-600 text-white rounded-xl shadow-sm shadow-sky-500/20">
-            <BookOpen className="w-6 h-6" />
+      {/* Cabeçalho Limpo em Fundo Branco com Busca e Filtro */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-gradient-to-tr from-sky-500 to-indigo-600 text-white rounded-xl shadow-sm shadow-sky-500/20">
+              <BookOpen className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-slate-800">
+                Consulte o nosso Gemini Notebook
+              </h2>
+              <p className="text-xs text-slate-500">
+                Acesse cadernos de apoio inteligente gerados com materiais curriculares oficiais e planos de aula.
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-800">
-              Consulte o nosso Gemini Notebook
-            </h2>
-            <p className="text-xs text-slate-500">
-              Acesse cadernos de apoio inteligente gerados com materiais curriculares oficiais e planos de aula.
-            </p>
-          </div>
+
+          {!carregando && cards.length > 0 && (
+            <span className="text-xs font-semibold text-slate-500 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-full">
+              {temFiltroAtivo
+                ? `${cardsFiltrados.length} de ${cards.length} cadernos`
+                : `${cards.length} cadernos disponíveis`}
+            </span>
+          )}
         </div>
 
+        {/* Barra de Busca com Lupa + Filtros por Segmento */}
+        {!carregando && cards.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Buscar disciplina, segmento ou tema (ex.: Matemática, Biologia, Ensino Médio)..."
+                aria-label="Buscar cadernos do Gemini Notebook"
+                className="w-full pl-9 pr-9 py-2 bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 focus:border-sky-500 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/20 transition-all"
+              />
+              {busca && (
+                <button
+                  type="button"
+                  onClick={() => setBusca("")}
+                  title="Limpar busca"
+                  aria-label="Limpar busca"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 rounded hover:bg-slate-100 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(contagensSegmento.ef > 0 || contagensSegmento.em > 0) && (
+              <div className="inline-flex items-center gap-1 bg-slate-100/80 p-1 rounded-lg border border-slate-200/80 self-start sm:self-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setFiltroSegmento("todos")}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                    filtroSegmento === "todos"
+                      ? "bg-white text-sky-700 shadow-2xs border border-slate-200/80"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Todos ({contagensSegmento.total})
+                </button>
+                {contagensSegmento.ef > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroSegmento("ef")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                      filtroSegmento === "ef"
+                        ? "bg-white text-sky-700 shadow-2xs border border-slate-200/80"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Fundamental ({contagensSegmento.ef})
+                  </button>
+                )}
+                {contagensSegmento.em > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroSegmento("em")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                      filtroSegmento === "em"
+                        ? "bg-white text-sky-700 shadow-2xs border border-slate-200/80"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Ensino Médio ({contagensSegmento.em})
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Erro ao carregar */}
@@ -144,9 +278,32 @@ export const NotebookLMModule: React.FC = () => {
             Abra o arquivo <code className="font-mono font-bold">public/notebooklm_links.txt</code> e adicione seus cadernos do Gemini Notebook para visualizá-los aqui como figurinhas.
           </p>
         </div>
+      ) : cardsFiltrados.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-10 text-center space-y-3">
+          <div className="w-11 h-11 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center mx-auto">
+            <Search className="w-5 h-5" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-700">
+            Nenhum caderno encontrado{busca.trim() ? ` para "${busca.trim()}"` : ""}
+          </h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Tente buscar por outra disciplina (ex.: Matemática, História, Física) ou limpe os filtros ativos.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setBusca("");
+              setFiltroSegmento("todos");
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-2xs"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Limpar filtros</span>
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 p-2">
-          {cards.map((card) => {
+          {cardsFiltrados.map((card) => {
             const estilo = obterEstiloFigurinha(card.cor);
 
             return (
