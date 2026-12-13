@@ -1106,17 +1106,34 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
           <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
-              Nome da Unidade Escolar:
-            </label>
-            <input
-              type="text"
-              value={data.nomeEscola}
-              onChange={(e) => onChange("nomeEscola", e.target.value)}
-              placeholder="Digite o nome da Unidade Escolar..."
-              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-sky-500 focus:outline-none transition-all text-sm font-semibold"
-            />
-
+            {(() => {
+              const possuiLogo = Boolean(
+                (data.logoEscolaBase64 || "").trim() || (data.logoEscolaUrl || "").trim()
+              );
+              return (
+                <>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
+                    Nome da Unidade Escolar:
+                    {possuiLogo && (
+                      <span className="ml-1.5 text-[10px] font-medium text-slate-400 normal-case">
+                        (Opcional quando há logotipo)
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    value={data.nomeEscola}
+                    onChange={(e) => onChange("nomeEscola", e.target.value)}
+                    placeholder={
+                      possuiLogo
+                        ? "Opcional — deixe em branco para não exibir na visualização/impressão..."
+                        : "Digite o nome da Unidade Escolar..."
+                    }
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-sky-500 focus:outline-none transition-all text-sm font-semibold"
+                  />
+                </>
+              );
+            })()}
           </div>
 
           <div>

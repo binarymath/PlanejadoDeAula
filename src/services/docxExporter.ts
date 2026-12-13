@@ -33,10 +33,11 @@ export async function generateAndDownloadDocx(data: LessonPlanState, customFileN
     const content = await response.arrayBuffer();
     const zip = new PizZip(content);
 
-    const hasLogo = Boolean(data.logoEscolaBase64 && data.logoEscolaBase64.startsWith("data:image/"));
+    const hasLogoBase64 = Boolean(data.logoEscolaBase64 && data.logoEscolaBase64.startsWith("data:image/"));
+    const hasLogo = hasLogoBase64 || Boolean(data.logoEscolaUrl && data.logoEscolaUrl.trim().length > 0);
 
     // 2. Se o usuário enviou logo personalizado da escola, injeta em image2.png (posição do logo escolar)
-    if (hasLogo) {
+    if (hasLogoBase64) {
       try {
         const imgBytes = dataURItoUint8Array(data.logoEscolaBase64);
         zip.file("word/media/image2.png", imgBytes);
@@ -66,16 +67,20 @@ export async function generateAndDownloadDocx(data: LessonPlanState, customFileN
     const limparColchetes = (texto?: string) =>
       texto && texto.trim() ? texto.replace(/\[|\]/g, "") : "Não informado.";
 
+    const nomeEscolaLimpo = (data.nomeEscola || "").trim();
+    const nomeEscolaDocx =
+      nomeEscolaLimpo || (hasLogo ? "" : "________________________________________________");
+
     // 4. Formata os dados para o template
     const renderData = {
       // Título do cabeçalho oficial de largura total
-      headerEscolaNome: (data.nomeEscola || "________________________________________________").toUpperCase(),
+      headerEscolaNome: nomeEscolaDocx.toUpperCase(),
 
       // Títulos dinâmicos conforme o bimestre selecionado
       tituloSecaoRecuperacao: bimesterTitles.tituloRecuperacao,
       tituloSecaoConteudos: bimesterTitles.tituloConteudos,
 
-      nomeEscola: data.nomeEscola || "________________________________________________",
+      nomeEscola: nomeEscolaDocx,
       nomeProfessor: data.nomeProfessor || "_______________________________",
       componenteCurricular: data.componenteCurricular
         ? data.componenteCurricular.toLocaleUpperCase("pt-BR")

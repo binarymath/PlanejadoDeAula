@@ -33,7 +33,10 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const hasLogo = Boolean(data.logoEscolaBase64 && data.logoEscolaBase64.trim().length > 0);
+  const logoSrc = (data.logoEscolaBase64 || "").trim() || (data.logoEscolaUrl || "").trim();
+  const hasLogo = Boolean(logoSrc);
+  const nomeEscolaPreenchido = (data.nomeEscola || "").trim();
+  const exibirLinhaEscola = Boolean(nomeEscolaPreenchido) || !hasLogo;
   const bimesterTitles = getBimesterTitles(data.bimestre);
 
   return (
@@ -106,7 +109,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             {hasLogo && (
               <div className="w-full mb-4 pb-2 border-b-2 border-slate-700/60 print:border-b-2 print:border-black flex items-center justify-center">
                 <img
-                  src={data.logoEscolaBase64}
+                  src={logoSrc}
                   alt="Logo"
                   className="w-full h-auto object-contain max-h-36 block"
                 />
@@ -118,29 +121,29 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               
               {/* Bloco 0: Identificação Geral do Professor e Turma */}
               <div className="doc-block p-3.5 space-y-2 leading-relaxed bg-white">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-2">
-                  <div>
-                    <span className="font-bold text-slate-900 text-sm">Escola: </span>
-                    <span className="font-bold text-slate-800 text-sm">
-                      {data.nomeEscola || "________________________________________________"}
-                    </span>
+                {exibirLinhaEscola && (
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-2">
+                    <div>
+                      <span className="font-bold text-slate-900 text-sm">Escola: </span>
+                      <span className="font-bold text-slate-800 text-sm">
+                        {nomeEscolaPreenchido || "________________________________________________"}
+                      </span>
+                    </div>
                   </div>
+                )}
 
+                <div>
+                  <span className="font-bold">Nome: </span>
+                  <span>{data.nomeProfessor || "____________________________________"}</span>
                 </div>
 
-                <div className="flex flex-wrap justify-between gap-y-1">
-                  <div>
-                    <span className="font-bold">Nome: </span>
-                    <span>{data.nomeProfessor || "____________________________________"}</span>
-                  </div>
-                  <div>
-                    <span className="font-bold">Componente Curricular: </span>
-                    <span>
-                      {data.componenteCurricular
-                        ? data.componenteCurricular.toLocaleUpperCase("pt-BR")
-                        : "______________________"}
-                    </span>
-                  </div>
+                <div>
+                  <span className="font-bold">Componente Curricular: </span>
+                  <span>
+                    {data.componenteCurricular
+                      ? data.componenteCurricular.toLocaleUpperCase("pt-BR")
+                      : "______________________"}
+                  </span>
                 </div>
 
                 <div>
