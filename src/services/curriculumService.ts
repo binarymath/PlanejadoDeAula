@@ -200,6 +200,59 @@ function ehColisaoFisicaEdFisica(chaveA: string, chaveB: string): boolean {
   );
 }
 
+function ehColisaoDisciplinas(chaveA: string, chaveB: string): boolean {
+  if (!chaveA || !chaveB) return false;
+  if (ehColisaoFisicaEdFisica(chaveA, chaveB)) return true;
+
+  const par = [chaveA, chaveB];
+  const temCienciasPura = par.includes("ciencias");
+  const temCienciasComposta = par.some(
+    (c) =>
+      c !== "ciencias" &&
+      (c.startsWith("ciencias") || c.startsWith("ciencia"))
+  );
+  if (temCienciasPura && temCienciasComposta) return true;
+
+  return false;
+}
+
+const SEGMENTOS_PADRAO_POR_DISCIPLINA: Record<string, ("ef" | "em")[]> = {
+  ciencias: ["ef"],
+  biologia: ["em"],
+  fisica: ["em"],
+  quimica: ["em"],
+  filosofia: ["em"],
+  sociologia: ["em"],
+};
+
+/**
+ * Retorna os segmentos escolares padrão (BNCC / Currículo Paulista) de um componente curricular.
+ * Usado como referência quando nenhuma planilha está conectada ou quando o componente não aparece nas abas.
+ */
+export function obterSegmentosPadraoComponente(
+  componenteCurricular: string
+): ("ef" | "em")[] {
+  const chave = obterChaveCanonicaDisciplina(componenteCurricular);
+  if (!chave) return ["ef", "em"];
+  return SEGMENTOS_PADRAO_POR_DISCIPLINA[chave] || ["ef", "em"];
+}
+
+/**
+ * Retorna os rótulos padrão de anos/séries para os segmentos informados.
+ */
+export function obterAnosPadraoPorSegmentos(
+  segmentos: ("ef" | "em")[]
+): string[] {
+  const anos: string[] = [];
+  if (segmentos.includes("ef")) {
+    anos.push("6º Ano", "7º Ano", "8º Ano", "9º Ano");
+  }
+  if (segmentos.includes("em")) {
+    anos.push("1ª Série", "2ª Série", "3ª Série");
+  }
+  return anos;
+}
+
 function limparSufixoCodigoDisciplina(nome: string): string {
   return nome
     .replace(/\s*\(\s*(?:oficial|vinculada|sistema|planilha)\s*\)\s*$/i, "")
@@ -308,9 +361,9 @@ function encontrarAbaDisciplina(nomesAbas: string[], disciplina: string): string
     || abasElegiveis.find((nome) => {
       const semPrefixo = nome.replace(/^\s*escopo\s*[-–—−_:/|]?\s*/i, "");
       const canonica = obterChaveCanonicaDisciplina(semPrefixo);
-      if (ehColisaoFisicaEdFisica(disciplinaCanonica, canonica)) return false;
+      if (ehColisaoDisciplinas(disciplinaCanonica, canonica)) return false;
       const nomeNormalizado = normalizarNomeAba(nome);
-      return Boolean(nomeNormalizado) && (
+      return Boolean(nomeNormalizado) && nomeNormalizado.length >= 4 && disciplinaNormalizada.length >= 4 && (
         nomeNormalizado.includes(disciplinaNormalizada)
         || disciplinaNormalizada.includes(nomeNormalizado)
         || nomeNormalizado.includes(disciplinaCanonica)
@@ -348,7 +401,9 @@ function encontrarAbaEscopoDisciplina(
     entradasEscopo.find((e) => e.sufixoCanonico === discCanonica) ||
     entradasEscopo.find(
       (e) =>
-        !ehColisaoFisicaEdFisica(discCanonica, e.sufixoCanonico) &&
+        !ehColisaoDisciplinas(discCanonica, e.sufixoCanonico) &&
+        e.sufixoNorm.length >= 4 &&
+        discNorm.length >= 4 &&
         (e.sufixoNorm.includes(discNorm) ||
           discNorm.includes(e.sufixoNorm) ||
           e.sufixoCanonico.includes(discCanonica) ||
@@ -2285,6 +2340,7 @@ export interface DisciplinaEscopoOrigem {
   nome: string;
   chaveCanonica: string;
   urlOrigem: string;
+  urlsOrigem?: string[];
   explicitaEscopo: boolean;
 }
 
@@ -2396,6 +2452,7 @@ export async function obterDisciplinasEscopoDeUrls(
         nome: d.nome,
         chaveCanonica: d.chaveCanonica,
         urlOrigem: rawUrl,
+        urlsOrigem: [rawUrl],
         explicitaEscopo: d.explicitaEscopo,
       }));
     })
@@ -2406,8 +2463,26 @@ export async function obterDisciplinasEscopoDeUrls(
     if (res.status !== "fulfilled") return;
     res.value.forEach((item) => {
       const existente = consolidadas.get(item.chaveCanonica);
-      if (!existente || (item.explicitaEscopo && !existente.explicitaEscopo)) {
-        consolidadas.set(item.chaveCanonica, item);
+      if (!existente) {
+        consolidadas.set(item.chaveCanonica, {
+          ...item,
+          urlsOrigem: item.urlsOrigem ? [...item.urlsOrigem] : [item.urlOrigem],
+        });
+      } else {
+        const urlsCombinadas = Array.from(
+          new Set([
+            ...(existente.urlsOrigem || [existente.urlOrigem]),
+            ...(item.urlsOrigem || [item.urlOrigem]),
+          ].filter(Boolean))
+        );
+        if (item.explicitaEscopo && !existente.explicitaEscopo) {
+          consolidadas.set(item.chaveCanonica, {
+            ...item,
+            urlsOrigem: urlsCombinadas,
+          });
+        } else {
+          existente.urlsOrigem = urlsCombinadas;
+        }
       }
     });
   });
@@ -3340,55 +3415,128 @@ export function agruparPorAprendizagemEssencial(
   return grupos;
 }
 
-/**
- * Extrai todos os Anos Escolares / Séries disponíveis nas abas de currículo (Escopo)
- * das URLs configuradas, opcionalmente priorizando a disciplina selecionada.
- */
-export async function obterAnosEscopoDeUrls(
-  urls: string[],
-  componenteCurricular?: string
-): Promise<string[]> {
-  const urlsUnicas = Array.from(
-    new Set(urls.map((u) => (u || "").trim()).filter(Boolean))
-  );
-  if (urlsUnicas.length === 0) return [];
+export interface ResultadoAnosEscopoDisciplina {
+  anos: string[];
+  segmentos: ("ef" | "em")[];
+  encontrouDisciplina: boolean;
+  urlsPorSegmento: Partial<Record<"ef" | "em", string>>;
+}
 
+/**
+ * Extrai os Anos Escolares / Séries e segmentos reais de uma disciplina a partir das
+ * planilhas de currículo (Escopo e, complementarmente, Prova Paulista).
+ *
+ * Regra anti-contaminação: quando `componenteCurricular` é informado, planilhas que
+ * NÃO contêm aba para essa disciplina são ignoradas (nunca leem abas de outras disciplinas).
+ */
+export async function obterAnosEscopoPorDisciplinaDeUrls(
+  urls: string[],
+  componenteCurricular?: string,
+  opcoes?: { forcar?: boolean }
+): Promise<ResultadoAnosEscopoDisciplina> {
+  const porTargetUrl = new Map<string, string>();
+  urls.forEach((raw) => {
+    const limpa = (raw || "").trim();
+    if (!limpa) return;
+    const normalizada = normalizarUrlPlanilha(limpa);
+    if (normalizada && !porTargetUrl.has(normalizada)) {
+      porTargetUrl.set(normalizada, limpa);
+    }
+  });
+
+  if (porTargetUrl.size === 0) {
+    return {
+      anos: [],
+      segmentos: [],
+      encontrouDisciplina: false,
+      urlsPorSegmento: {},
+    };
+  }
+
+  const componenteTrim = (componenteCurricular || "").trim();
   const anosSet = new Set<string>();
+  const segmentosSet = new Set<"ef" | "em">();
+  const urlsPorSegmento: Partial<Record<"ef" | "em", string>> = {};
+  const urlsEscopoPrioritarias = new Set<"ef" | "em">();
+  let encontrouDisciplina = false;
+
+  const coletarAnosDaAba = (
+    rows: any[][],
+    headerIdx: number,
+    colAno: number,
+    rawUrl: string,
+    ehEscopoPrioritario: boolean
+  ) => {
+    if (!rows || rows.length < 2 || colAno < 0) return;
+
+    rows.slice(headerIdx + 1).forEach((r) => {
+      if (!Array.isArray(r)) return;
+      const anoCelula = lerCelulaTexto(r, colAno);
+      if (!anoCelula) return;
+      const rotulo = normalizarRotuloAnoDisponivel(anoCelula);
+      if (rotulo && /[1-9]/.test(rotulo)) {
+        anosSet.add(rotulo);
+        const seg = detectarSegmentoEscolar(rotulo);
+        if (seg) {
+          segmentosSet.add(seg);
+          if (ehEscopoPrioritario) {
+            urlsPorSegmento[seg] = rawUrl;
+            urlsEscopoPrioritarias.add(seg);
+          } else if (!urlsEscopoPrioritarias.has(seg) && !urlsPorSegmento[seg]) {
+            urlsPorSegmento[seg] = rawUrl;
+          }
+        }
+      }
+    });
+  };
 
   await Promise.all(
-    urlsUnicas.map(async (rawUrl) => {
+    Array.from(porTargetUrl.entries()).map(async ([targetUrl, rawUrl]) => {
       try {
-        const targetUrl = normalizarUrlPlanilha(rawUrl);
-        if (!targetUrl) return;
-        const planilha = await obterPlanilha(targetUrl);
+        const planilha = await obterPlanilha(targetUrl, {
+          forcar: Boolean(opcoes?.forcar),
+        });
         if (!planilha || !planilha.sheetNames.length) return;
 
-        let abasAlvo: string[] = [];
-        if (componenteCurricular) {
-          const abaDisc = encontrarAbaDisciplina(planilha.sheetNames, componenteCurricular);
-          if (abaDisc) abasAlvo = [abaDisc];
-        }
-        if (abasAlvo.length === 0) {
-          abasAlvo = planilha.sheetNames
-            .filter((nome) => !ehAbaProvaPaulista(nome))
-            .slice(0, 6);
+        if (componenteTrim) {
+          const abaDisc = encontrarAbaDisciplina(planilha.sheetNames, componenteTrim);
+          if (abaDisc) {
+            encontrouDisciplina = true;
+            const rows = planilha.sheets[abaDisc];
+            if (rows && rows.length >= 2) {
+              const cols = mapearColunasCurriculo(rows);
+              coletarAnosDaAba(rows, cols.headerIdx, cols.ano, rawUrl, true);
+            }
+            return;
+          }
+
+          // Complemento seguro: verifica se existe aba dedicada da Prova Paulista para a MESMA disciplina
+          const buscaPP = encontrarAbaProvaPaulistaDisciplina(
+            planilha.sheetNames,
+            componenteTrim
+          );
+          if (buscaPP?.nomeAba) {
+            encontrouDisciplina = true;
+            const rows = planilha.sheets[buscaPP.nomeAba];
+            if (rows && rows.length >= 2) {
+              const colsPP = mapearColunasProvaPaulista(rows);
+              coletarAnosDaAba(rows, colsPP.headerIdx, colsPP.ano, rawUrl, false);
+            }
+          }
+          // Se esta planilha não possui a disciplina selecionada, ignora sem contaminar com outras matérias
+          return;
         }
 
-        abasAlvo.forEach((aba) => {
+        // Sem componente curricular definido: lista visão geral das abas de currículo disponíveis
+        const abasGerais = planilha.sheetNames
+          .filter((nome) => !ehAbaProvaPaulista(nome))
+          .slice(0, 6);
+
+        abasGerais.forEach((aba) => {
           const rows = planilha.sheets[aba];
           if (!rows || rows.length < 2) return;
           const cols = mapearColunasCurriculo(rows);
-          if (cols.ano < 0) return;
-
-          rows.slice(cols.headerIdx + 1).forEach((r) => {
-            if (!Array.isArray(r)) return;
-            const anoCelula = lerCelulaTexto(r, cols.ano);
-            if (!anoCelula) return;
-            const rotulo = normalizarRotuloAnoDisponivel(anoCelula);
-            if (rotulo && /[1-9]/.test(rotulo)) {
-              anosSet.add(rotulo);
-            }
-          });
+          coletarAnosDaAba(rows, cols.headerIdx, cols.ano, rawUrl, true);
         });
       } catch {
         // Falha silenciosa para não bloquear a tela de Identificação
@@ -3396,10 +3544,33 @@ export async function obterAnosEscopoDeUrls(
     })
   );
 
-  return Array.from(anosSet).sort((a, b) => {
+  const anos = Array.from(anosSet).sort((a, b) => {
     const segA = detectarSegmentoEscolar(a) === "em" ? 1 : 0;
     const segB = detectarSegmentoEscolar(b) === "em" ? 1 : 0;
     if (segA !== segB) return segA - segB;
     return a.localeCompare(b, "pt-BR", { numeric: true });
   });
+
+  const segmentos: ("ef" | "em")[] = [];
+  if (segmentosSet.has("ef")) segmentos.push("ef");
+  if (segmentosSet.has("em")) segmentos.push("em");
+
+  return {
+    anos,
+    segmentos,
+    encontrouDisciplina,
+    urlsPorSegmento,
+  };
+}
+
+/**
+ * Extrai todos os Anos Escolares / Séries disponíveis nas abas de currículo (Escopo)
+ * das URLs configuradas, filtrando estritamente pela disciplina quando informada.
+ */
+export async function obterAnosEscopoDeUrls(
+  urls: string[],
+  componenteCurricular?: string
+): Promise<string[]> {
+  const res = await obterAnosEscopoPorDisciplinaDeUrls(urls, componenteCurricular);
+  return res.anos;
 }

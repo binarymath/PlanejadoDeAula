@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   Sparkles,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import {
   LessonPlanState,
@@ -50,7 +51,7 @@ import {
 } from "../../services/configLinksService";
 import {
   obterDisciplinasDaPlanilhaDiagnostico,
-  obterTurmasDaPlanilhaDiagnostico,
+  obterTurmasEAnosDiagnosticoPorDisciplina,
   padronizarNomeTurma,
   limparNomeComponente,
   normalizarTexto,
@@ -62,8 +63,11 @@ import {
 } from "../../services/googleSheetsService";
 import {
   DisciplinaEscopoOrigem,
+  ResultadoAnosEscopoDisciplina,
   obterDisciplinasEscopoDeUrls,
-  obterAnosEscopoDeUrls,
+  obterAnosEscopoPorDisciplinaDeUrls,
+  obterSegmentosPadraoComponente,
+  obterAnosPadraoPorSegmentos,
   obterChaveCanonicaDisciplina,
 } from "../../services/curriculumService";
 import { urlParaBase64 } from "../../utils/imageHelper";
@@ -298,7 +302,39 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
 
   // Busca disciplinas, anos/séries e turmas diretamente nas planilhas conectadas
   const [turmasPlanilha, setTurmasPlanilha] = useState<string[]>([]);
-  const [anosPlanilhaCurriculo, setAnosPlanilhaCurriculo] = useState<string[]>([]);
+  const [anosPlanilhaDiagnosticoDisciplina, setAnosPlanilhaDiagnosticoDisciplina] = useState<string[]>([]);
+  const [resultadoEscopoDisciplina, setResultadoEscopoDisciplina] =
+    useState<ResultadoAnosEscopoDisciplina>({
+      anos: [],
+      segmentos: [],
+      encontrouDisciplina: false,
+      urlsPorSegmento: {},
+    });
+  const [carregandoAnosComponente, setCarregandoAnosComponente] = useState<boolean>(false);
+  const [componenteResolvido, setComponenteResolvido] = useState<string>("__inicial__");
+  const [mostrarTodosAnosManual, setMostrarTodosAnosManual] = useState<boolean>(false);
+  const [avisoTurmasLimpos, setAvisoTurmasLimpos] = useState<{
+    componente: string;
+    segmentosDestino: SegmentoEscolar[];
+    turmasAnteriores: TurmaPlanejada[];
+    anoEscolarAnterior: string;
+    aulasPrevistasAnterior: string;
+    controleFrequenciaAnterior: string;
+    nomesRemovidos: string[];
+  } | null>(null);
+  const requisicaoPlanilhasRef = useRef<number>(0);
+
+  const componenteAtivoTrim = (data.componenteCurricular || "").trim();
+
+  // Ao trocar de Componente Curricular, volta à filtragem automática e limpa avisos antigos
+  const componenteAnteriorRef = useRef<string>(componenteAtivoTrim);
+  useEffect(() => {
+    if (componenteAnteriorRef.current !== componenteAtivoTrim) {
+      componenteAnteriorRef.current = componenteAtivoTrim;
+      setMostrarTodosAnosManual(false);
+      setAvisoTurmasLimpos(null);
+    }
+  }, [componenteAtivoTrim]);
 
   const OPCOES_ANO_ESCOLAR: {
     segmento: SegmentoEscolar;
@@ -401,39 +437,119 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     return { nivel, segmento, rotulo, nomeSegmento };
   }, [anoFiltroUI, turmas, data.anoEscolar]);
 
-  // Conjunto de anos/séries detectados nas planilhas conectadas (Escopo + Diagnóstico)
-  const anosDaPlanilhaDiagnostico = useMemo(() => {
-    const set = new Set<string>();
-    turmasPlanilha.forEach((t) => {
-      const nivel = extrairNivelEscolar(t);
-      const seg = extrairSegmentoEscolar(t);
-      if (nivel) {
-        set.add(formatarRotuloNivelEscolar(nivel, seg));
-      }
-    });
-    return Array.from(set).sort((a, b) => {
-      const segA = extrairSegmentoEscolar(a) === "em" ? 1 : 0;
-      const segB = extrairSegmentoEscolar(b) === "em" ? 1 : 0;
-      if (segA !== segB) return segA - segB;
-      return a.localeCompare(b, "pt-BR", { numeric: true });
-    });
-  }, [turmasPlanilha]);
+  const dadosAssincronosProntos =
+    !carregandoAnosComponente && componenteResolvido === componenteAtivoTrim;
 
-  // Lista prioritária de anos/séries reconhecidos automaticamente das planilhas
-  // (prioriza a planilha de currículo/escopo; se vazia, usa a planilha diagnóstica)
-  const anosReferenciaPlanilhas = useMemo(() => {
-    if (anosPlanilhaCurriculo.length > 0) return anosPlanilhaCurriculo;
-    return anosDaPlanilhaDiagnostico;
-  }, [anosPlanilhaCurriculo, anosDaPlanilhaDiagnostico]);
+  // Motor de identificação automática de segmentos e anos/séries em 3 camadas:
+  // 1) Planilhas de Currículo (Escopo/Prova Paulista) filtradas pelo componente
+  // 2) Planilhas de Diagnóstico (Coluna D) filtradas pelo componente
+  // 3) Fallback pedagógico BNCC / Currículo Paulista quando não houver planilhas ou o componente for manual
+  const identificacaoAnosComponente = useMemo(() => {
+    const ordenarAnos = (lista: string[]) =>
+      Array.from(new Set(lista)).sort((a, b) => {
+        const segA = extrairSegmentoEscolar(a) === "em" ? 1 : 0;
+        const segB = extrairSegmentoEscolar(b) === "em" ? 1 : 0;
+        if (segA !== segB) return segA - segB;
+        return a.localeCompare(b, "pt-BR", { numeric: true });
+      });
 
-  const anosDetectadosPlanilhas = useMemo(
-    () => new Set<string>([...anosPlanilhaCurriculo, ...anosDaPlanilhaDiagnostico]),
-    [anosPlanilhaCurriculo, anosDaPlanilhaDiagnostico]
-  );
+    // Enquanto as planilhas do novo componente estão sendo lidas, evita mostrar dados do componente anterior
+    if (!dadosAssincronosProntos && componenteAtivoTrim) {
+      const segsPadrao = obterSegmentosPadraoComponente(componenteAtivoTrim);
+      return {
+        anos: obterAnosPadraoPorSegmentos(segsPadrao),
+        segmentos: segsPadrao as SegmentoEscolar[],
+        origem: "bncc_provisorio" as const,
+        anosDasPlanilhasSet: new Set<string>(),
+      };
+    }
 
-  // Exibe apenas os segmentos e anos/séries reconhecidos nas planilhas conectadas (com fallback completo se nenhuma planilha estiver conectada)
+    const anosCombinadosPlanilhas = ordenarAnos([
+      ...resultadoEscopoDisciplina.anos,
+      ...anosPlanilhaDiagnosticoDisciplina,
+    ]);
+
+    if (componenteAtivoTrim && anosCombinadosPlanilhas.length > 0) {
+      const segs = Array.from(
+        new Set(
+          anosCombinadosPlanilhas
+            .map((a) => extrairSegmentoEscolar(a))
+            .filter((s): s is SegmentoEscolar => Boolean(s))
+        )
+      );
+      return {
+        anos: anosCombinadosPlanilhas,
+        segmentos: segs,
+        origem: "planilhas" as const,
+        anosDasPlanilhasSet: new Set<string>(anosCombinadosPlanilhas),
+      };
+    }
+
+    if (componenteAtivoTrim) {
+      const segsPadrao = obterSegmentosPadraoComponente(componenteAtivoTrim);
+      const anosPadrao = obterAnosPadraoPorSegmentos(segsPadrao);
+      const anosEscolaNosSegmentos = ordenarAnos(
+        turmasPlanilha
+          .map((t) => {
+            const n = extrairNivelEscolar(t);
+            const s = extrairSegmentoEscolar(t);
+            return n && s && segsPadrao.includes(s)
+              ? formatarRotuloNivelEscolar(n, s)
+              : "";
+          })
+          .filter(Boolean)
+      );
+      return {
+        anos: anosPadrao,
+        segmentos: segsPadrao as SegmentoEscolar[],
+        origem: "bncc" as const,
+        anosDasPlanilhasSet: new Set<string>(anosEscolaNosSegmentos),
+      };
+    }
+
+    if (anosCombinadosPlanilhas.length > 0) {
+      const segs = Array.from(
+        new Set(
+          anosCombinadosPlanilhas
+            .map((a) => extrairSegmentoEscolar(a))
+            .filter((s): s is SegmentoEscolar => Boolean(s))
+        )
+      );
+      return {
+        anos: anosCombinadosPlanilhas,
+        segmentos: segs,
+        origem: "geral_planilhas" as const,
+        anosDasPlanilhasSet: new Set<string>(anosCombinadosPlanilhas),
+      };
+    }
+
+    return {
+      anos: [] as string[],
+      segmentos: ["ef", "em"] as SegmentoEscolar[],
+      origem: "padrao" as const,
+      anosDasPlanilhasSet: new Set<string>(),
+    };
+  }, [
+    dadosAssincronosProntos,
+    componenteAtivoTrim,
+    resultadoEscopoDisciplina.anos,
+    anosPlanilhaDiagnosticoDisciplina,
+    turmasPlanilha,
+  ]);
+
+  const anosReferenciaPlanilhas = identificacaoAnosComponente.anos;
+  const anosDetectadosPlanilhas = identificacaoAnosComponente.anosDasPlanilhasSet;
+
+  // Verifica se o filtro automático está efetivamente restringindo algum segmento/ano em relação ao catálogo completo
+  const filtroAutomaticoRestritivo = useMemo(() => {
+    if (anosReferenciaPlanilhas.length === 0) return false;
+    const totalCatalogo = OPCOES_ANO_ESCOLAR.reduce((acc, g) => acc + g.itens.length, 0);
+    return anosReferenciaPlanilhas.length < totalCatalogo;
+  }, [anosReferenciaPlanilhas]);
+
+  // Exibe apenas os segmentos e anos/séries reconhecidos para o Componente Curricular (ou catálogo completo se override manual estiver ativo)
   const gruposAnoEscolarVisiveis = useMemo(() => {
-    if (anosReferenciaPlanilhas.length === 0) {
+    if (mostrarTodosAnosManual || anosReferenciaPlanilhas.length === 0) {
       return OPCOES_ANO_ESCOLAR;
     }
 
@@ -467,7 +583,21 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     }
 
     return grupos.length > 0 ? grupos : OPCOES_ANO_ESCOLAR;
-  }, [anosReferenciaPlanilhas]);
+  }, [anosReferenciaPlanilhas, mostrarTodosAnosManual]);
+
+  // Turmas da planilha elegíveis para o datalist dos campos de turma (respeitando o componente ativo)
+  const turmasSugeridasDatalist = useMemo(() => {
+    if (mostrarTodosAnosManual || anosReferenciaPlanilhas.length === 0) {
+      return turmasPlanilha;
+    }
+    const permitidos = new Set(anosReferenciaPlanilhas);
+    return turmasPlanilha.filter((tPlan) => {
+      const nivel = extrairNivelEscolar(tPlan);
+      const seg = extrairSegmentoEscolar(tPlan);
+      if (!nivel || !seg) return true;
+      return permitidos.has(formatarRotuloNivelEscolar(nivel, seg));
+    });
+  }, [turmasPlanilha, anosReferenciaPlanilhas, mostrarTodosAnosManual]);
 
   // Ao trocar de Ano Escolar / Série, preserva 100% das turmas já selecionadas pelo professor
   // e apenas alterna a série exibida para que ele possa selecionar/adicionar turmas de qualquer série.
@@ -480,45 +610,196 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     }
   };
 
-  // Reconhece automaticamente o Ano Escolar / Série compatível com a planilha conectada,
-  // sem apagar nem pré-selecionar turmas já escolhidas pelo professor
-  const ultimaAssinaturaPlanilhasRef = useRef<string>("");
+  // Desfaz a limpeza automática de turmas incompatíveis caso o professor tenha trocado o componente por engano
+  const handleDesfazerLimpezaTurmas = () => {
+    if (!avisoTurmasLimpos) return;
+    const {
+      turmasAnteriores,
+      anoEscolarAnterior,
+      aulasPrevistasAnterior,
+      controleFrequenciaAnterior,
+    } = avisoTurmasLimpos;
+
+    setMostrarTodosAnosManual(true);
+    const primeiraNome = turmasAnteriores.find((t) => t.nome.trim().length > 0)?.nome || anoEscolarAnterior;
+    const nRest = extrairNivelEscolar(primeiraNome);
+    const sRest = extrairSegmentoEscolar(primeiraNome);
+    if (nRest && sRest) {
+      setAnoFiltroUI({ nivel: nRest, segmento: sRest });
+    }
+
+    if (onBatchChange) {
+      onBatchChange({
+        turmas: turmasAnteriores,
+        anoEscolar: anoEscolarAnterior,
+        aulasPrevistas: aulasPrevistasAnterior,
+        controleFrequencia: controleFrequenciaAnterior,
+      });
+    } else {
+      onChange("turmas", turmasAnteriores);
+      onChange("anoEscolar", anoEscolarAnterior);
+      onChange("aulasPrevistas", aulasPrevistasAnterior);
+      onChange("controleFrequencia", controleFrequenciaAnterior);
+    }
+    setAvisoTurmasLimpos(null);
+  };
+
+  // Reconcilia automaticamente o Ano Escolar / Série e as turmas preenchidas sempre que o
+  // Componente Curricular (ou suas planilhas) definir um novo conjunto de anos/séries compatíveis
+  const ultimaAssinaturaReconciliacaoRef = useRef<string>("");
   useEffect(() => {
+    if (!dadosAssincronosProntos) return;
+    if (mostrarTodosAnosManual) return;
     if (anosReferenciaPlanilhas.length === 0) return;
 
-    const assinatura = `${anosReferenciaPlanilhas.join("|")}::${turmasPlanilha.join("|")}`;
-    if (assinatura === ultimaAssinaturaPlanilhasRef.current) return;
-    ultimaAssinaturaPlanilhasRef.current = assinatura;
+    const assinatura = `${componenteAtivoTrim}::${anosReferenciaPlanilhas.join("|")}`;
+    if (assinatura === ultimaAssinaturaReconciliacaoRef.current) return;
+    ultimaAssinaturaReconciliacaoRef.current = assinatura;
+
+    const permitidos = new Set(anosReferenciaPlanilhas);
+    const turmaEhCompativel = (nomeTurma: string): boolean => {
+      const limpo = nomeTurma.trim();
+      if (!limpo) return true;
+      const nivel = extrairNivelEscolar(limpo);
+      const seg = extrairSegmentoEscolar(limpo);
+      if (!nivel || !seg) return true; // preserva nomes personalizados sem série/segmento identificável
+      return permitidos.has(formatarRotuloNivelEscolar(nivel, seg));
+    };
+
+    const turmasPreenchidas = turmas.filter((t) => t.nome.trim().length > 0);
+    const turmasIncompativeis = componenteAtivoTrim
+      ? turmasPreenchidas.filter((t) => !turmaEhCompativel(t.nome))
+      : [];
+
+    const primeiroAno = anosReferenciaPlanilhas[0];
+    const primeiroNivel = extrairNivelEscolar(primeiroAno);
+    const primeiroSeg = extrairSegmentoEscolar(primeiroAno);
+
+    if (turmasIncompativeis.length > 0) {
+      const turmasCompativeis = turmas.filter(
+        (t) => t.nome.trim().length > 0 && turmaEhCompativel(t.nome)
+      );
+      const novasTurmas: TurmaPlanejada[] =
+        turmasCompativeis.length > 0
+          ? turmasCompativeis
+          : [
+              {
+                id: turmas[0]?.id || String(Date.now()),
+                nome: "",
+                aulasPorDia: { seg: 0, ter: 0, qua: 0, qui: 0, sex: 0 },
+                aulasSabadoLetivo: 0,
+              },
+            ];
+
+      const primeiraCompativelNome = turmasCompativeis[0]?.nome || "";
+      const nivelAlvo = extrairNivelEscolar(primeiraCompativelNome) || primeiroNivel;
+      const segAlvo = extrairSegmentoEscolar(primeiraCompativelNome) || primeiroSeg;
+      const novoAnoEscolar =
+        turmasCompativeis.length > 0
+          ? montarResumoAnoEscolar(turmasCompativeis, primeiroAno)
+          : nivelAlvo && segAlvo
+            ? formatarRotuloNivelEscolar(nivelAlvo, segAlvo)
+            : primeiroAno;
+
+      if (nivelAlvo && segAlvo) {
+        setAnoFiltroUI({ nivel: nivelAlvo, segmento: segAlvo });
+      }
+
+      setAvisoTurmasLimpos({
+        componente: componenteAtivoTrim,
+        segmentosDestino: identificacaoAnosComponente.segmentos,
+        turmasAnteriores: turmas.map((t) => ({
+          ...t,
+          aulasPorDia: { ...t.aulasPorDia },
+        })),
+        anoEscolarAnterior: data.anoEscolar,
+        aulasPrevistasAnterior: data.aulasPrevistas,
+        controleFrequenciaAnterior: data.controleFrequencia,
+        nomesRemovidos: turmasIncompativeis.map((t) => padronizarNomeTurma(t.nome) || t.nome.trim()),
+      });
+
+      const camposAtualizados: Partial<LessonPlanState> = {
+        turmas: novasTurmas,
+        anoEscolar: novoAnoEscolar,
+        ...(turmasCompativeis.length === 0
+          ? { aulasPrevistas: "", controleFrequencia: "" }
+          : {}),
+      };
+
+      if (onBatchChange) {
+        onBatchChange(camposAtualizados);
+      } else {
+        Object.entries(camposAtualizados).forEach(([k, v]) => {
+          onChange(k as keyof LessonPlanState, v);
+        });
+      }
+      return;
+    }
 
     const anoAtualCompativel =
       Boolean(anoEscolarAtivoInfo.rotulo) &&
-      anosReferenciaPlanilhas.includes(anoEscolarAtivoInfo.rotulo);
+      permitidos.has(anoEscolarAtivoInfo.rotulo);
 
-    if (!anoAtualCompativel) {
-      const primeiroAno = anosReferenciaPlanilhas[0];
-      const nivel = extrairNivelEscolar(primeiroAno);
-      const seg = extrairSegmentoEscolar(primeiroAno);
-      if (nivel && seg) {
-        setAnoFiltroUI({ nivel, segmento: seg });
-        const temTurmaSelecionada = turmas.some((t) => t.nome.trim().length > 0);
-        if (!temTurmaSelecionada) {
-          onChange("anoEscolar", formatarRotuloNivelEscolar(nivel, seg));
-        }
+    if (!anoAtualCompativel && primeiroNivel && primeiroSeg) {
+      setAnoFiltroUI({ nivel: primeiroNivel, segmento: primeiroSeg });
+      if (turmasPreenchidas.length === 0) {
+        onChange("anoEscolar", formatarRotuloNivelEscolar(primeiroNivel, primeiroSeg));
       }
     }
   }, [
+    dadosAssincronosProntos,
+    mostrarTodosAnosManual,
+    componenteAtivoTrim,
     anosReferenciaPlanilhas,
-    turmasPlanilha,
+    identificacaoAnosComponente.segmentos,
     anoEscolarAtivoInfo.rotulo,
+    turmas,
+    data.anoEscolar,
+    data.aulasPrevistas,
+    data.controleFrequencia,
+  ]);
+
+  // Mantém STORAGE_KEYS.CURRICULO sincronizado com o segmento efetivo ativo (EF ou EM)
+  useEffect(() => {
+    if (!dadosAssincronosProntos) return;
+    if (disciplinaAtualInfo?.origem === "vinculada") return;
+
+    const segEfetivo =
+      anoEscolarAtivoInfo.segmento ||
+      (identificacaoAnosComponente.segmentos.length === 1
+        ? identificacaoAnosComponente.segmentos[0]
+        : null);
+    if (!segEfetivo) return;
+
+    const urlDestino = (
+      obterUrlCurriculoPorSegmento(segEfetivo) ||
+      resultadoEscopoDisciplina.urlsPorSegmento[segEfetivo] ||
+      ""
+    ).trim();
+    const urlAtual = (localStorage.getItem(STORAGE_KEYS.CURRICULO) || "").trim();
+
+    if (urlDestino && urlDestino !== urlAtual) {
+      localStorage.setItem(STORAGE_KEYS.CURRICULO, urlDestino);
+      window.dispatchEvent(new Event("storage_links_updated"));
+    }
+  }, [
+    dadosAssincronosProntos,
+    anoEscolarAtivoInfo.segmento,
+    identificacaoAnosComponente.segmentos,
+    resultadoEscopoDisciplina.urlsPorSegmento,
+    disciplinaAtualInfo?.origem,
   ]);
 
   const recarregarDisciplinasDasPlanilhas = async (forcar = false) => {
+    const reqId = ++requisicaoPlanilhasRef.current;
+    const compAlvo = (data.componenteCurricular || "").trim();
     if (forcar) setAtualizandoDisciplinas(true);
+    setCarregandoAnosComponente(true);
     try {
       const urlsCurriculo = obterTodasUrlsCurriculoConfiguradas();
       const urlsDiag = obterTodasUrlsDiagnosticoConfiguradas();
 
-      const [escopoRes, diagDiscsRes, diagTurmasRes, anosEscopoRes] = await Promise.allSettled([
+      const [escopoRes, diagDiscsRes, diagTurmasAnosRes, anosEscopoRes] = await Promise.allSettled([
         urlsCurriculo.length > 0
           ? obterDisciplinasEscopoDeUrls(urlsCurriculo, { forcar })
           : Promise.resolve<DisciplinaEscopoOrigem[]>([]),
@@ -530,20 +811,23 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
             ).then((listas) => Array.from(new Set(listas.flat())))
           : Promise.resolve<string[]>([]),
         urlsDiag.length > 0
-          ? Promise.all(
-              urlsDiag.map((u) =>
-                obterTurmasDaPlanilhaDiagnostico(u).catch(() => [] as string[])
-              )
-            ).then((listas) =>
-              Array.from(new Set(listas.flat())).sort((a, b) =>
-                a.localeCompare(b, "pt-BR", { numeric: true })
-              )
-            )
-          : Promise.resolve<string[]>([]),
+          ? obterTurmasEAnosDiagnosticoPorDisciplina(urlsDiag, compAlvo, { forcar })
+          : Promise.resolve({
+              todasTurmasEscola: [] as string[],
+              turmasDaDisciplina: [] as string[],
+              anosDaDisciplina: [] as string[],
+            }),
         urlsCurriculo.length > 0
-          ? obterAnosEscopoDeUrls(urlsCurriculo, data.componenteCurricular)
-          : Promise.resolve<string[]>([]),
+          ? obterAnosEscopoPorDisciplinaDeUrls(urlsCurriculo, compAlvo, { forcar })
+          : Promise.resolve<ResultadoAnosEscopoDisciplina>({
+              anos: [],
+              segmentos: [],
+              encontrouDisciplina: false,
+              urlsPorSegmento: {},
+            }),
       ]);
+
+      if (reqId !== requisicaoPlanilhasRef.current) return;
 
       if (escopoRes.status === "fulfilled") {
         setDisciplinasEscopo(escopoRes.value);
@@ -551,13 +835,18 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
       if (diagDiscsRes.status === "fulfilled") {
         setDisciplinasColunaD(diagDiscsRes.value);
       }
-      if (diagTurmasRes.status === "fulfilled") {
-        setTurmasPlanilha(diagTurmasRes.value);
+      if (diagTurmasAnosRes.status === "fulfilled") {
+        setTurmasPlanilha(diagTurmasAnosRes.value.todasTurmasEscola);
+        setAnosPlanilhaDiagnosticoDisciplina(diagTurmasAnosRes.value.anosDaDisciplina);
       }
       if (anosEscopoRes.status === "fulfilled") {
-        setAnosPlanilhaCurriculo(anosEscopoRes.value);
+        setResultadoEscopoDisciplina(anosEscopoRes.value);
       }
+      setComponenteResolvido(compAlvo);
     } finally {
+      if (reqId === requisicaoPlanilhasRef.current) {
+        setCarregandoAnosComponente(false);
+      }
       if (forcar) setAtualizandoDisciplinas(false);
     }
   };
@@ -565,66 +854,84 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
   useEffect(() => {
     let ativo = true;
 
-    const carregarTudo = () => {
+    const carregarTudo = async () => {
       if (!ativo) return;
+      const reqId = ++requisicaoPlanilhasRef.current;
+      const compAlvo = (data.componenteCurricular || "").trim();
+
       setDisciplinasJSON(obterDisciplinasCadastradas());
+      setCarregandoAnosComponente(true);
 
       const urlsCurriculo = obterTodasUrlsCurriculoConfiguradas();
-      if (urlsCurriculo.length === 0) {
-        setDisciplinasEscopo([]);
-        setAnosPlanilhaCurriculo([]);
-      } else {
-        obterDisciplinasEscopoDeUrls(urlsCurriculo)
-          .then((discs) => {
-            if (ativo) setDisciplinasEscopo(discs);
-          })
-          .catch(() => {
-            // Falha silenciosa: mantém as demais origens de disciplinas
-          });
-
-        obterAnosEscopoDeUrls(urlsCurriculo, data.componenteCurricular)
-          .then((anos) => {
-            if (ativo) setAnosPlanilhaCurriculo(anos);
-          })
-          .catch(() => {
-            // Falha silenciosa
-          });
-      }
-
       const urlsDiag = obterTodasUrlsDiagnosticoConfiguradas();
-      if (urlsDiag.length === 0) {
-        setDisciplinasColunaD([]);
-        setTurmasPlanilha([]);
-      } else {
-        Promise.all(
-          urlsDiag.map((u) =>
-            obterDisciplinasDaPlanilhaDiagnostico(undefined, u).catch(() => [] as string[])
-          )
-        )
-          .then((listas) => {
-            if (ativo) setDisciplinasColunaD(Array.from(new Set(listas.flat())));
-          })
-          .catch((err) => {
-            console.warn("Falha ao buscar disciplinas da coluna D na Identificação:", err);
-          });
 
-        Promise.all(
-          urlsDiag.map((u) =>
-            obterTurmasDaPlanilhaDiagnostico(u).catch(() => [] as string[])
-          )
-        )
-          .then((listas) => {
-            if (ativo) {
-              setTurmasPlanilha(
-                Array.from(new Set(listas.flat())).sort((a, b) =>
-                  a.localeCompare(b, "pt-BR", { numeric: true })
+      try {
+        const [escopoRes, anosEscopoRes, diagDiscsRes, diagTurmasAnosRes] = await Promise.allSettled([
+          urlsCurriculo.length > 0
+            ? obterDisciplinasEscopoDeUrls(urlsCurriculo)
+            : Promise.resolve<DisciplinaEscopoOrigem[]>([]),
+          urlsCurriculo.length > 0
+            ? obterAnosEscopoPorDisciplinaDeUrls(urlsCurriculo, compAlvo)
+            : Promise.resolve<ResultadoAnosEscopoDisciplina>({
+                anos: [],
+                segmentos: [],
+                encontrouDisciplina: false,
+                urlsPorSegmento: {},
+              }),
+          urlsDiag.length > 0
+            ? Promise.all(
+                urlsDiag.map((u) =>
+                  obterDisciplinasDaPlanilhaDiagnostico(undefined, u).catch(() => [] as string[])
                 )
-              );
-            }
-          })
-          .catch((err) => {
-            console.warn("Falha ao buscar turmas das planilhas na Identificação:", err);
+              ).then((listas) => Array.from(new Set(listas.flat())))
+            : Promise.resolve<string[]>([]),
+          urlsDiag.length > 0
+            ? obterTurmasEAnosDiagnosticoPorDisciplina(urlsDiag, compAlvo)
+            : Promise.resolve({
+                todasTurmasEscola: [] as string[],
+                turmasDaDisciplina: [] as string[],
+                anosDaDisciplina: [] as string[],
+              }),
+        ]);
+
+        if (!ativo || reqId !== requisicaoPlanilhasRef.current) return;
+
+        if (escopoRes.status === "fulfilled") {
+          setDisciplinasEscopo(escopoRes.value);
+        } else {
+          setDisciplinasEscopo([]);
+        }
+
+        if (anosEscopoRes.status === "fulfilled") {
+          setResultadoEscopoDisciplina(anosEscopoRes.value);
+        } else {
+          setResultadoEscopoDisciplina({
+            anos: [],
+            segmentos: [],
+            encontrouDisciplina: false,
+            urlsPorSegmento: {},
           });
+        }
+
+        if (diagDiscsRes.status === "fulfilled") {
+          setDisciplinasColunaD(diagDiscsRes.value);
+        } else {
+          setDisciplinasColunaD([]);
+        }
+
+        if (diagTurmasAnosRes.status === "fulfilled") {
+          setTurmasPlanilha(diagTurmasAnosRes.value.todasTurmasEscola);
+          setAnosPlanilhaDiagnosticoDisciplina(diagTurmasAnosRes.value.anosDaDisciplina);
+        } else {
+          setTurmasPlanilha([]);
+          setAnosPlanilhaDiagnosticoDisciplina([]);
+        }
+
+        setComponenteResolvido(compAlvo);
+      } finally {
+        if (ativo && reqId === requisicaoPlanilhasRef.current) {
+          setCarregandoAnosComponente(false);
+        }
       }
     };
 
@@ -1329,7 +1636,10 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                     setOrigemDisciplinaSelecionada("oficial");
                     onChange("componenteCurricular", nome);
                     const itemOficial = disciplinasOficiais.find((d) => d.nome === nome);
-                    const urlSegmento = obterUrlCurriculoPorSegmento(anoEscolarAtivoInfo.segmento);
+                    const segsPadrao = obterSegmentosPadraoComponente(nome);
+                    const segmentoPreferencial: SegmentoEscolar | null =
+                      segsPadrao.length === 1 ? segsPadrao[0] : anoEscolarAtivoInfo.segmento;
+                    const urlSegmento = obterUrlCurriculoPorSegmento(segmentoPreferencial);
                     const urlEscopo = (
                       urlSegmento ||
                       itemOficial?.urlEscopo ||
@@ -1866,18 +2176,76 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
           </button>
         </div>
 
-        {/* Seletor dinâmico de Ano Escolar / Série (reconhecido automaticamente das planilhas conectadas) */}
+        {/* Seletor dinâmico de Ano Escolar / Série (identificado automaticamente conforme o Componente Curricular) */}
         <div className="bg-white border border-sky-100 rounded-lg p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-              Ano Escolar / Série do Plano
-            </span>
-            {anosReferenciaPlanilhas.length > 0 && (
-              <span className="text-[11px] text-sky-700 font-medium">
-                Reconhecido automaticamente das planilhas: <strong>{anosReferenciaPlanilhas.join(", ")}</strong>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                Ano Escolar / Série do Plano
               </span>
+              {carregandoAnosComponente && componenteAtivoTrim && (
+                <Loader2
+                  className="w-3 h-3 text-slate-400 animate-spin"
+                  aria-label="Identificando séries"
+                />
+              )}
+            </div>
+
+            {filtroAutomaticoRestritivo && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMostrarTodosAnosManual((prev) => {
+                    if (prev) {
+                      ultimaAssinaturaReconciliacaoRef.current = "";
+                    }
+                    return !prev;
+                  });
+                }}
+                className="text-[11px] font-medium text-slate-400 hover:text-sky-700 hover:underline underline-offset-2 cursor-pointer whitespace-nowrap transition-colors"
+                title={
+                  mostrarTodosAnosManual
+                    ? `Voltar à filtragem automática para ${componenteAtivoTrim || "o componente selecionado"}`
+                    : `Exibir todos os anos do Ensino Fundamental e séries do Ensino Médio`
+                }
+              >
+                {mostrarTodosAnosManual ? "Filtro automático" : "Ver todos"}
+              </button>
             )}
           </div>
+
+          {avisoTurmasLimpos && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-amber-50/80 border border-amber-200/80 text-[11px] text-amber-900">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="leading-snug">
+                  {avisoTurmasLimpos.nomesRemovidos.length === 1 ? "Turma" : "Turmas"}{" "}
+                  <strong>{avisoTurmasLimpos.nomesRemovidos.join(", ")}</strong>{" "}
+                  {avisoTurmasLimpos.nomesRemovidos.length === 1 ? "removida" : "removidas"} (incompatível com{" "}
+                  <strong>{avisoTurmasLimpos.componente}</strong>).
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDesfazerLimpezaTurmas}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-semibold text-[11px] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Desfazer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAvisoTurmasLimpos(null)}
+                  className="p-0.5 text-amber-700 hover:text-amber-950 rounded transition-colors cursor-pointer"
+                  title="Fechar aviso"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           <div
             className={`grid grid-cols-1 ${
@@ -2094,9 +2462,9 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
                       className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded font-bold text-sm text-slate-800 focus:bg-white focus:ring-1 focus:ring-sky-500"
                     />
 
-                    {/* Datalist com turmas identificadas na planilha de diagnóstico */}
+                    {/* Datalist com turmas compatíveis identificadas na planilha de diagnóstico */}
                     <datalist id={`sugestoes_turmas_${turma.id}`}>
-                      {turmasPlanilha.map((t) => (
+                      {turmasSugeridasDatalist.map((t) => (
                         <option key={t} value={t}>
                           Turma {t} (Identificada na Planilha)
                         </option>

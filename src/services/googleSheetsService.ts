@@ -311,6 +311,151 @@ export async function obterTurmasDaPlanilhaDiagnostico(
   return Array.from(turmasSet).sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true }));
 }
 
+export interface ResultadoDiagnosticoDisciplina {
+  /** Todas as salas existentes nas abas diagnósticas da escola (EF e EM). */
+  todasTurmasEscola: string[];
+  /** Salas cuja Coluna D contém o Componente Curricular selecionado. */
+  turmasDaDisciplina: string[];
+  /** Anos/séries onde o Componente Curricular aparece efetivamente na Coluna D. */
+  anosDaDisciplina: string[];
+}
+
+function componenteLinhaCorrespondeFiltro(
+  componenteBruto: string,
+  filtroNorm: string,
+  filtroChave: string
+): boolean {
+  if (!componenteBruto || !filtroNorm) return false;
+  const componenteLimpo = limparNomeComponente(componenteBruto);
+  const compLower = componenteLimpo.toLowerCase();
+  if (
+    !componenteLimpo ||
+    compLower === "componente" ||
+    compLower === "disciplina" ||
+    compLower === "matéria" ||
+    compLower === "materia"
+  ) {
+    return false;
+  }
+
+  const rowCompNorm = normalizarTexto(componenteLimpo);
+  const rowCompChave = obterChaveDisciplinaDiagnostico(componenteLimpo);
+
+  const bloquearColisaoFisica =
+    (filtroChave === "educacao_fisica" && rowCompChave === "fisica") ||
+    (filtroChave === "fisica" && rowCompChave === "educacao_fisica");
+
+  const bloquearColisaoCiencias =
+    (filtroChave === "ciencias" && rowCompChave !== "ciencias" && rowCompNorm.includes("cienc")) ||
+    (rowCompChave === "ciencias" && filtroChave !== "ciencias" && filtroNorm.includes("cienc"));
+
+  if (bloquearColisaoFisica || bloquearColisaoCiencias) return false;
+
+  return (
+    rowCompChave === filtroChave ||
+    rowCompNorm === filtroNorm ||
+    (rowCompNorm.length >= 4 &&
+      filtroNorm.length >= 4 &&
+      (rowCompNorm.includes(filtroNorm) || filtroNorm.includes(rowCompNorm)))
+  );
+}
+
+/**
+ * Varre as URLs de planilhas diagnósticas configuradas e identifica:
+ * - Todas as salas existentes na escola (`todasTurmasEscola`)
+ * - Quais salas e anos/séries realmente contêm o Componente Curricular na Coluna D
+ *   (sem aplicar o fallback de Ciências 9º Ano para Química/Física/Biologia, para não
+ *   classificar disciplinas exclusivas do EM como Ensino Fundamental).
+ */
+export async function obterTurmasEAnosDiagnosticoPorDisciplina(
+  urls: string[],
+  componenteCurricular?: string,
+  opcoes?: { forcar?: boolean }
+): Promise<ResultadoDiagnosticoDisciplina> {
+  const porUrlNorm = new Map<string, string>();
+  urls.forEach((u) => {
+    const limpa = (u || "").trim();
+    if (!limpa) return;
+    const norm = normalizarGoogleSheetsXlsxUrl(limpa);
+    if (norm && !porUrlNorm.has(norm)) {
+      porUrlNorm.set(norm, limpa);
+    }
+  });
+
+  if (porUrlNorm.size === 0) {
+    return {
+      todasTurmasEscola: [],
+      turmasDaDisciplina: [],
+      anosDaDisciplina: [],
+    };
+  }
+
+  const componenteTrim = (componenteCurricular || "").trim();
+  const filtroNorm = componenteTrim ? normalizarTexto(limparNomeComponente(componenteTrim)) : "";
+  const filtroChave = componenteTrim ? obterChaveDisciplinaDiagnostico(componenteTrim) : "";
+
+  const todasTurmasSet = new Set<string>();
+  const turmasDisciplinaSet = new Set<string>();
+  const anosDisciplinaSet = new Set<string>();
+
+  await Promise.all(
+    Array.from(porUrlNorm.values()).map(async (rawUrl) => {
+      try {
+        const wb = await getGoogleWorkbook(rawUrl, opcoes);
+        if (!wb || !wb.sheetNames) return;
+
+        wb.sheetNames.forEach((aba) => {
+          if (!ehAbaDiagnosticoTurma(aba)) return;
+          const sala = formatarNomeSalaDaAba(aba);
+          if (!sala) return;
+          todasTurmasSet.add(sala);
+
+          const registrarSalaEAno = () => {
+            turmasDisciplinaSet.add(sala);
+            const nivel = extrairNivelEscolar(sala);
+            const seg = extrairSegmentoEscolar(sala);
+            if (nivel) {
+              anosDisciplinaSet.add(formatarRotuloNivelEscolar(nivel, seg));
+            }
+          };
+
+          if (!filtroNorm) {
+            registrarSalaEAno();
+            return;
+          }
+
+          const rawRows = linhasDaAba(wb, aba);
+          const possuiComponente = rawRows.some((row) => {
+            if (!row || row.length < 4) return false;
+            const compBruto = String(row[3] || "").trim();
+            return componenteLinhaCorrespondeFiltro(compBruto, filtroNorm, filtroChave);
+          });
+
+          if (possuiComponente) {
+            registrarSalaEAno();
+          }
+        });
+      } catch {
+        // Falha silenciosa para não bloquear a tela de Identificação
+      }
+    })
+  );
+
+  const ordenarTurmas = (a: string, b: string) => a.localeCompare(b, "pt-BR", { numeric: true });
+  const ordenarAnos = (a: string, b: string) => {
+    const segA = extrairSegmentoEscolar(a) === "em" ? 1 : 0;
+    const segB = extrairSegmentoEscolar(b) === "em" ? 1 : 0;
+    if (segA !== segB) return segA - segB;
+    return a.localeCompare(b, "pt-BR", { numeric: true });
+  };
+
+  return {
+    todasTurmasEscola: Array.from(todasTurmasSet).sort(ordenarTurmas),
+    turmasDaDisciplina: Array.from(turmasDisciplinaSet).sort(ordenarTurmas),
+    anosDaDisciplina: Array.from(anosDisciplinaSet).sort(ordenarAnos),
+  };
+}
+
 /**
  * Informações de mapeamento da turma diagnóstica
  */
@@ -492,7 +637,16 @@ function obterChaveDisciplinaDiagnostico(nome: string): string {
   if (norm.includes("matemat") || norm === "mat") return "matematica";
   if (norm.includes("biolog") || norm === "bio") return "biologia";
   if (norm.includes("quimic") || norm === "quim") return "quimica";
-  if (norm.includes("cienc")) return "ciencias";
+  if (
+    norm === "ciencias" ||
+    norm === "ciencia" ||
+    (norm.includes("cienc") &&
+      !norm.includes("human") &&
+      !norm.includes("sociai") &&
+      !norm.includes("politic"))
+  ) {
+    return "ciencias";
+  }
   if (norm.includes("filosof") || norm === "filo") return "filosofia";
   if (norm.includes("sociolog") || norm === "soc") return "sociologia";
   if (norm.includes("hist")) return "historia";
