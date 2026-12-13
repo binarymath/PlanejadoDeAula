@@ -14,6 +14,9 @@ import {
   NotebookLMCardItem,
 } from "../../services/notebooklmService";
 
+const LINK_PASTA_CURRICULOS_PRIORIZADOS =
+  "https://drive.google.com/drive/folders/1pKWDyUETkfhJfq2KjVYWNZ-Bo757eUR3?usp=sharing";
+
 type FiltroSegmento = "todos" | "ef" | "em";
 
 function normalizarBusca(texto: string): string {
@@ -171,13 +174,27 @@ export const NotebookLMModule: React.FC = () => {
             </div>
           </div>
 
-          {!carregando && cards.length > 0 && (
-            <span className="text-xs font-semibold text-slate-500 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-full">
-              {temFiltroAtivo
-                ? `${cardsFiltrados.length} de ${cards.length} cadernos`
-                : `${cards.length} cadernos disponíveis`}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={LINK_PASTA_CURRICULOS_PRIORIZADOS}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Abrir pasta dos Currículos Priorizados no Google Drive"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-200 hover:border-sky-300 rounded-lg text-xs font-semibold transition-colors shadow-2xs"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              <span>Currículos Priorizados</span>
+              <ExternalLink className="w-3 h-3 opacity-60 shrink-0" />
+            </a>
+
+            {!carregando && cards.length > 0 && (
+              <span className="text-xs font-semibold text-slate-500 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-full">
+                {temFiltroAtivo
+                  ? `${cardsFiltrados.length} de ${cards.length} cadernos`
+                  : `${cards.length} cadernos disponíveis`}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Barra de Busca com Lupa + Filtros por Segmento */}
