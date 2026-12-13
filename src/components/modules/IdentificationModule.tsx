@@ -32,7 +32,10 @@ import {
 } from "../../types/lessonPlan";
 import { SPREADSHEETS_CONFIG } from "../../config/spreadsheets";
 import { SpreadsheetConnector } from "../common/SpreadsheetConnector";
-import { calcularAulasPrevistas } from "../../utils/classCalculator";
+import {
+  calcularAulasPrevistas,
+  calcularDiasLetivosAno,
+} from "../../utils/classCalculator";
 import {
   obterDisciplinasCadastradas,
   obterConfiguracaoLinks,
@@ -961,15 +964,42 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     return f.data <= fimBim && dtFim >= iniBim;
   };
 
+  const compararEventosPorData = (a: FeriadoExcecao, b: FeriadoExcecao): number => {
+    const cmpInicio = (a.data || "").localeCompare(b.data || "");
+    if (cmpInicio !== 0) return cmpInicio;
+    const cmpFim = (a.dataFim || a.data || "").localeCompare(b.dataFim || b.data || "");
+    if (cmpFim !== 0) return cmpFim;
+    return (a.motivo || "").localeCompare(b.motivo || "", "pt-BR");
+  };
+
+  // Ano letivo de referência baseado nos bimestres configurados
+  const anoCalendarioReferencia = useMemo(() => {
+    for (const periodo of Object.values(calendarioEfetivo)) {
+      const ano = periodo?.inicio?.split("-")[0];
+      if (ano && /^\d{4}$/.test(ano)) return ano;
+    }
+    return "";
+  }, [calendarioEfetivo]);
+
   // Eventos filtrados pela preferência de exibição (Bimestre Selecionado vs Todos do Ano)
   const eventosExibidos = useMemo(() => {
     if (verTodosEventosAno) {
-      return [...feriados].sort((a, b) => a.data.localeCompare(b.data));
+      return [...feriados].sort(compararEventosPorData);
     }
     return feriados
       .filter(eventoPertenceAoBimestreAtual)
-      .sort((a, b) => a.data.localeCompare(b.data));
+      .sort(compararEventosPorData);
   }, [feriados, verTodosEventosAno, data.dataInicioBimestre, data.dataFimBimestre]);
+
+  const eventosLetivosAno = useMemo(
+    () => eventosExibidos.filter((f) => f.tipo === "letivo"),
+    [eventosExibidos]
+  );
+
+  const eventosNaoLetivosAno = useMemo(
+    () => eventosExibidos.filter((f) => (f.tipo ?? "nao_letivo") === "nao_letivo"),
+    [eventosExibidos]
+  );
 
   const totalEventosNoBimestreAtual = useMemo(() => {
     return feriados.filter(eventoPertenceAoBimestreAtual).length;
@@ -981,6 +1011,73 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
     data.turmas,
     data.feriadosExcecoes || []
   );
+
+  const calculoDiasLetivosAno = useMemo(
+    () => calcularDiasLetivosAno(calendarioEfetivo, feriados),
+    [calendarioEfetivo, feriados]
+  );
+
+  const tooltipDiasLetivosAno = useMemo(() => {
+    const partesBimestres = ["1º Bimestre", "2º Bimestre", "3º Bimestre", "4º Bimestre"]
+      .filter((b) => typeof calculoDiasLetivosAno.porBimestre[b] === "number")
+      .map((b) => `${b.replace("º Bimestre", "º Bim")}: ${calculoDiasLetivosAno.porBimestre[b]} dia(s)`);
+    const detalhes = [
+      ...partesBimestres,
+      `Sábados letivos incluídos: ${calculoDiasLetivosAno.sabadosLetivosContados}`,
+      `Dias sem aula descontados: ${calculoDiasLetivosAno.diasNaoLetivosDescontadosAno}`,
+    ];
+    return detalhes.join(" | ");
+  }, [calculoDiasLetivosAno]);
+
+  const renderizarTagEvento = (f: FeriadoExcecao) => {
+    const formatBRShort = (dt: string) => {
+      const [y, m, d] = dt.split("-");
+      if (!y || !m || !d) return dt;
+      return anoCalendarioReferencia && y !== anoCalendarioReferencia
+        ? `${d}/${m}/${y}`
+        : `${d}/${m}`;
+    };
+
+    const temPeriodo = Boolean(f.dataFim && f.dataFim > f.data);
+    const periodoFormatado = temPeriodo
+      ? `${formatBRShort(f.data)} a ${formatBRShort(f.dataFim!)}`
+      : formatBRShort(f.data);
+
+    const isLetivo = f.tipo === "letivo";
+    const bimDetectado = identificarBimestreDoEvento(f.data);
+
+    return (
+      <span
+        key={f.id}
+        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs shadow-2xs border border-slate-200 bg-white text-slate-800"
+      >
+        <span
+          className={`w-2 h-2 rounded-full ${
+            isLetivo ? "bg-sky-500" : "bg-rose-500"
+          }`}
+          title={isLetivo ? "Letivo (conta na contagem)" : "Não Letivo (não entra na contagem)"}
+        />
+        <span className="font-bold text-slate-900">{periodoFormatado}</span>
+        <span className="text-slate-700 font-medium">{f.motivo}</span>
+        <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
+          {isLetivo ? "Letivo" : "Sem aula"}
+        </span>
+        {bimDetectado && (
+          <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/60">
+            {bimDetectado}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => handleRemoveFeriado(f.id)}
+          className="text-slate-400 hover:text-rose-600 ml-1 font-bold text-sm leading-none"
+          title="Remover evento"
+        >
+          ×
+        </button>
+      </span>
+    );
+  };
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
@@ -1543,9 +1640,6 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                 <span>Eventos Escolares e Calendário do Bimestre</span>
-                <span className="text-[11px] font-semibold px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full">
-                  {totalEventosNoBimestreAtual} no {data.bimestre || "bimestre"} ({feriados.length} no ano)
-                </span>
               </h3>
               <p className="text-xs text-slate-500">
                 Cadastre feriados e dias sem aula (não entram na contagem de aulas) ou eventos escolares (que contam normalmente na carga horária).
@@ -1649,72 +1743,49 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
 
         {/* Lista de Eventos Cadastrados */}
         {eventosExibidos && eventosExibidos.length > 0 ? (
-          <div className="space-y-1.5 pt-1">
-            <div className="flex flex-wrap gap-2">
-              {eventosExibidos.map((f) => {
-                const formatBRShort = (dt: string) => {
-                  const [y, m, d] = dt.split("-");
-                  return y && m && d ? `${d}/${m}` : dt;
-                };
+          verTodosEventosAno ? (
+            <div className="space-y-3 pt-1">
+              {/* Grupo: Eventos Letivos */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 uppercase tracking-wide">
+                  <span className="w-2 h-2 rounded-full bg-sky-500" />
+                  <span>Eventos Letivos ({eventosLetivosAno.length})</span>
+                </div>
+                {eventosLetivosAno.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {eventosLetivosAno.map(renderizarTagEvento)}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic">
+                    Nenhum evento letivo cadastrado no ano.
+                  </p>
+                )}
+              </div>
 
-                const temPeriodo = Boolean(f.dataFim && f.dataFim > f.data);
-                const periodoFormatado = temPeriodo
-                  ? `${formatBRShort(f.data)} a ${formatBRShort(f.dataFim!)}`
-                  : formatBRShort(f.data);
-
-                const isLetivo = f.tipo === "letivo";
-                const bimDetectado = identificarBimestreDoEvento(f.data);
-
-                return (
-                  <span
-                    key={f.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs shadow-2xs border border-slate-200 bg-white text-slate-800"
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        isLetivo ? "bg-sky-500" : "bg-rose-500"
-                      }`}
-                      title={isLetivo ? "Letivo (conta na contagem)" : "Não Letivo (não entra na contagem)"}
-                    />
-                    <span className="font-bold text-slate-900">{periodoFormatado}</span>
-                    <span className="text-slate-700 font-medium">{f.motivo}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
-                      {isLetivo ? "Letivo" : "Sem aula"}
-                    </span>
-                    {bimDetectado && (
-                      <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/60">
-                        {bimDetectado}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveFeriado(f.id)}
-                      className="text-slate-400 hover:text-rose-600 ml-1 font-bold text-sm leading-none"
-                      title="Remover evento"
-                    >
-                      ×
-                    </button>
-                  </span>
-                );
-              })}
+              {/* Grupo: Não Letivos / Sem aula */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-rose-700 uppercase tracking-wide">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" />
+                  <span>Não Letivos / Sem aula ({eventosNaoLetivosAno.length})</span>
+                </div>
+                {eventosNaoLetivosAno.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {eventosNaoLetivosAno.map(renderizarTagEvento)}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic">
+                    Nenhum dia não letivo cadastrado no ano.
+                  </p>
+                )}
+              </div>
             </div>
-
-            {/* Resumo dinâmico de eventos */}
-            <div className="flex items-center gap-4 text-[11px] text-slate-500 pt-1">
-              <span>
-                • Dias não letivos descontados no bimestre:{" "}
-                <strong className="text-rose-600 font-bold">
-                  {calculoAtual.feriadosDescontados} dia(s)
-                </strong>
-              </span>
-              <span>
-                • Eventos escolares letivos no bimestre:{" "}
-                <strong className="text-sky-700 font-bold">
-                  {calculoAtual.eventosLetivosTotais} evento(s)
-                </strong>
-              </span>
+          ) : (
+            <div className="pt-1">
+              <div className="flex flex-wrap gap-2">
+                {eventosExibidos.map(renderizarTagEvento)}
+              </div>
             </div>
-          </div>
+          )
         ) : (
           <p className="text-xs text-slate-400 italic">
             {verTodosEventosAno
@@ -1722,6 +1793,27 @@ export const IdentificationModule: React.FC<IdentificationModuleProps> = ({
               : `Nenhum evento ou feriado cadastrado para o ${data.bimestre || "bimestre selecionado"}.`}
           </p>
         )}
+
+        {/* Resumo dinâmico de dias letivos do ano e eventos do bimestre */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-1">
+          <span title={tooltipDiasLetivosAno} className="cursor-help">
+            • Quantidade de dias letivos do ano:{" "}
+            <strong className="text-emerald-700 font-bold">
+              {calculoDiasLetivosAno.totalDiasLetivosAno} dia(s)
+            </strong>
+            {calculoDiasLetivosAno.sabadosLetivosContados > 0 && (
+              <span className="text-slate-500 font-medium ml-1">
+                (inclui {calculoDiasLetivosAno.sabadosLetivosContados} sábado(s) letivo(s))
+              </span>
+            )}
+          </span>
+          <span>
+            • Eventos escolares letivos no bimestre:{" "}
+            <strong className="text-sky-700 font-bold">
+              {calculoAtual.eventosLetivosTotais} evento(s)
+            </strong>
+          </span>
+        </div>
       </div>
 
       {/* GESTÃO DE MÚLTIPLAS TURMAS E DIAS DA SEMANA (ABAIXO) */}

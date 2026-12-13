@@ -1,4 +1,8 @@
-import { TurmaPlanejada, FeriadoExcecao } from "../types/lessonPlan";
+import {
+  TurmaPlanejada,
+  FeriadoExcecao,
+  CalendarioBimestres,
+} from "../types/lessonPlan";
 
 export interface CalculoAulasResultado {
   totalAulasGeral: number;
@@ -10,6 +14,141 @@ export interface CalculoAulasResultado {
   resumoTextoTurmas: string;
   resumoTextoAulas: string;      // Apenas por turma: ex: "6º Ano A: 48 aulas | 6º Ano B: 42 aulas" (ou "48 aulas" se for 1 turma)
   resumoControleFrequencia: string; // ex: "6º Ano A: 12 faltas (25%) | 6º Ano B: 10 faltas (25%)" ou "12 faltas (máx. 25%)"
+}
+
+export interface CalculoDiasLetivosAnoResultado {
+  totalDiasLetivosAno: number;
+  diasUteisLetivos: number;
+  sabadosLetivosContados: number;
+  diasNaoLetivosDescontadosAno: number;
+  porBimestre: Record<string, number>;
+}
+
+/**
+ * Formata uma Date local como YYYY-MM-DD
+ */
+function formatarDataISO(data: Date): string {
+  const y = data.getFullYear();
+  const m = String(data.getMonth() + 1).padStart(2, "0");
+  const d = String(data.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Converte YYYY-MM-DD em Date local válida, ou null se inválida
+ */
+function parsearDataISO(dataStr?: string): Date | null {
+  if (!dataStr) return null;
+  const partes = dataStr.trim().split("-").map(Number);
+  if (partes.length !== 3 || partes.some((n) => Number.isNaN(n))) return null;
+  const [y, m, d] = partes;
+  if (!y || !m || !d) return null;
+  return new Date(y, m - 1, d);
+}
+
+/**
+ * Mapeia eventos por data (expandindo intervalos de múltiplos dias quando houver dataFim)
+ */
+function mapearEventosPorData(feriados: FeriadoExcecao[]): Map<string, FeriadoExcecao[]> {
+  const eventosPorData = new Map<string, FeriadoExcecao[]>();
+  feriados.forEach((f) => {
+    if (!f.data) return;
+    const inicioStr = f.data.trim();
+    const fimStr = (f.dataFim || f.data).trim();
+
+    if (fimStr && fimStr > inicioStr) {
+      const cur = parsearDataISO(inicioStr);
+      const endEvt = parsearDataISO(fimStr);
+      if (!cur || !endEvt || cur > endEvt) return;
+
+      while (cur <= endEvt) {
+        const k = formatarDataISO(cur);
+        if (!eventosPorData.has(k)) {
+          eventosPorData.set(k, []);
+        }
+        eventosPorData.get(k)!.push(f);
+        cur.setDate(cur.getDate() + 1);
+      }
+    } else {
+      if (!eventosPorData.has(inicioStr)) {
+        eventosPorData.set(inicioStr, []);
+      }
+      eventosPorData.get(inicioStr)!.push(f);
+    }
+  });
+  return eventosPorData;
+}
+
+/**
+ * Calcula a quantidade total de dias letivos do ano considerando exclusivamente as datas
+ * compreendidas nos períodos dos 4 bimestres cadastrados:
+ * - Não conta domingos;
+ * - De segunda a sexta, desconta datas com evento marcado como não letivo ("Sem aula");
+ * - Não conta sábados regulares; conta somente sábados que possuam evento letivo ("com aula")
+ *   e sem sobreposição de evento não letivo.
+ */
+export function calcularDiasLetivosAno(
+  calendarioBimestres: CalendarioBimestres,
+  feriados: FeriadoExcecao[]
+): CalculoDiasLetivosAnoResultado {
+  const resultado: CalculoDiasLetivosAnoResultado = {
+    totalDiasLetivosAno: 0,
+    diasUteisLetivos: 0,
+    sabadosLetivosContados: 0,
+    diasNaoLetivosDescontadosAno: 0,
+    porBimestre: {},
+  };
+
+  if (!calendarioBimestres) return resultado;
+
+  const eventosPorData = mapearEventosPorData(feriados || []);
+  const datasProcessadas = new Set<string>();
+  const ordemBimestres = ["1º Bimestre", "2º Bimestre", "3º Bimestre", "4º Bimestre"];
+
+  ordemBimestres.forEach((bimNome) => {
+    const periodo = calendarioBimestres[bimNome];
+    if (!periodo?.inicio || !periodo?.fim) return;
+
+    const start = parsearDataISO(periodo.inicio);
+    const end = parsearDataISO(periodo.fim);
+    if (!start || !end || start > end) return;
+
+    let diasNoBimestre = 0;
+    const current = new Date(start);
+
+    while (current <= end) {
+      const dateFormatted = formatarDataISO(current);
+      if (!datasProcessadas.has(dateFormatted)) {
+        datasProcessadas.add(dateFormatted);
+        const dayOfWeek = current.getDay();
+        const eventosNoDia = eventosPorData.get(dateFormatted) || [];
+        const isNaoLetivo = eventosNoDia.some((e) => (e.tipo ?? "nao_letivo") === "nao_letivo");
+        const isEventoLetivo = eventosNoDia.some((e) => e.tipo === "letivo");
+
+        if (dayOfWeek >= 1 && dayOfWeek <= 5) {
+          if (isNaoLetivo) {
+            resultado.diasNaoLetivosDescontadosAno++;
+          } else {
+            resultado.diasUteisLetivos++;
+            diasNoBimestre++;
+          }
+        } else if (dayOfWeek === 6) {
+          if (isEventoLetivo && !isNaoLetivo) {
+            resultado.sabadosLetivosContados++;
+            diasNoBimestre++;
+          }
+        }
+      }
+      current.setDate(current.getDate() + 1);
+    }
+
+    resultado.porBimestre[bimNome] = diasNoBimestre;
+  });
+
+  resultado.totalDiasLetivosAno =
+    resultado.diasUteisLetivos + resultado.sabadosLetivosContados;
+
+  return resultado;
 }
 
 /**
@@ -54,65 +193,29 @@ export function calcularAulasPrevistas(
   }
 
   // Mapeia eventos por data (expandindo intervalos de múltiplos dias quando houver dataFim)
-  const eventosPorData = new Map<string, FeriadoExcecao[]>();
-  feriados.forEach((f) => {
-    if (!f.data) return;
-    const inicioStr = f.data.trim();
-    const fimStr = (f.dataFim || f.data).trim();
-
-    if (fimStr && fimStr > inicioStr) {
-      const [iy, im, id] = inicioStr.split("-").map(Number);
-      const [fy, fm, fd] = fimStr.split("-").map(Number);
-      const cur = new Date(iy, im - 1, id);
-      const endEvt = new Date(fy, fm - 1, fd);
-
-      while (cur <= endEvt) {
-        const y = cur.getFullYear();
-        const m = String(cur.getMonth() + 1).padStart(2, "0");
-        const d = String(cur.getDate()).padStart(2, "0");
-        const k = `${y}-${m}-${d}`;
-        if (!eventosPorData.has(k)) {
-          eventosPorData.set(k, []);
-        }
-        eventosPorData.get(k)!.push(f);
-        cur.setDate(cur.getDate() + 1);
-      }
-    } else {
-      if (!eventosPorData.has(inicioStr)) {
-        eventosPorData.set(inicioStr, []);
-      }
-      eventosPorData.get(inicioStr)!.push(f);
-    }
-  });
+  const eventosPorData = mapearEventosPorData(feriados);
 
   turmas.forEach((t) => {
     result.totalAulasPorTurma[t.id] = 0;
   });
 
-  const [y1, m1, d1] = dataInicioStr.split("-").map(Number);
-  const [y2, m2, d2] = dataFimStr.split("-").map(Number);
+  const start = parsearDataISO(dataInicioStr);
+  const end = parsearDataISO(dataFimStr);
 
-  const start = new Date(y1, m1 - 1, d1);
-  const end = new Date(y2, m2 - 1, d2);
-
-  if (start > end) {
+  if (!start || !end || start > end) {
     return result;
   }
 
   const current = new Date(start);
   while (current <= end) {
     const dayOfWeek = current.getDay();
-    const y = current.getFullYear();
-    const m = String(current.getMonth() + 1).padStart(2, "0");
-    const d = String(current.getDate()).padStart(2, "0");
-    const dateFormatted = `${y}-${m}-${d}`;
+    const dateFormatted = formatarDataISO(current);
+    const eventosNoDia = eventosPorData.get(dateFormatted) || [];
+    // Se tiver pelo menos um evento marcado como não letivo (ou sem tipo, por padrão retrocompatível é não letivo), desconta
+    const isNaoLetivo = eventosNoDia.some((e) => (e.tipo ?? "nao_letivo") === "nao_letivo");
+    const isEventoLetivo = eventosNoDia.some((e) => e.tipo === "letivo");
 
     if (dayOfWeek >= 1 && dayOfWeek <= 5) {
-      const eventosNoDia = eventosPorData.get(dateFormatted) || [];
-      // Se tiver pelo menos um evento marcado como não letivo (ou sem tipo, por padrão retrocompatível é não letivo), desconta
-      const isNaoLetivo = eventosNoDia.some((e) => (e.tipo ?? "nao_letivo") === "nao_letivo");
-      const isEventoLetivo = eventosNoDia.some((e) => e.tipo === "letivo");
-
       if (isNaoLetivo) {
         result.feriadosDescontados++;
       } else {
@@ -131,6 +234,9 @@ export function calcularAulasPrevistas(
           });
         }
       }
+    } else if (dayOfWeek === 6 && isEventoLetivo && !isNaoLetivo) {
+      result.diasLetivosTotais++;
+      result.eventosLetivosTotais++;
     }
 
     current.setDate(current.getDate() + 1);
