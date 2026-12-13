@@ -133,7 +133,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                 )}
 
                 <div>
-                  <span className="font-bold">Nome: </span>
+                  <span className="font-bold">Prof: </span>
                   <span>{data.nomeProfessor || "____________________________________"}</span>
                 </div>
 
