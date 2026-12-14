@@ -1255,7 +1255,7 @@ export const AssessmentAssistant: React.FC<AssessmentAssistantProps> = ({ data }
             )}
             {modoAvaliacao === "diagnostico_retomada" && baseDiagnosticoEfetiva && (
               <span className="text-[11px] text-slate-500">
-                (Lido das Aprendizagens Não Consolidadas — Seção 2)
+                (Lido dos Descritores Foco de Atenção — Seção 2)
               </span>
             )}
           </div>

@@ -97,7 +97,7 @@ export const GuideSuggestionModal: React.FC<GuideSuggestionModalProps> = ({
   }[] = [
     {
       chave: "diagnostico",
-      titulo: "2. Diagnóstico e Recomposição",
+      titulo: "2. Descritores Foco de Atenção",
       descricao: "Apenas as 2 aprendizagens com menor aproveitamento na planilha",
       jaPreenchido: Boolean(data.aprendizagensNaoConsolidadas?.trim()),
     },

@@ -175,7 +175,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                 </div>
               </div>
 
-              {/* Bloco 1: Aprendizagens Essenciais não consolidadas */}
+              {/* Bloco 1: Descritores Foco de Atenção */}
               <div className="doc-block p-3.5">
                 <div className="text-center font-bold text-[12px] mb-2 text-slate-900">
                   {bimesterTitles.tituloRecuperacao}

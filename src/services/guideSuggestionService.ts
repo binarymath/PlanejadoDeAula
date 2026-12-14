@@ -732,7 +732,7 @@ export async function gerarSugestaoGuiaCompleto(
       camposAtualizados.aprendizagensNaoConsolidadas = diagResult.texto;
       relatorio.push({
         idAba: "diagnostico",
-        titulo: "2. Diagnóstico e Recomposição",
+        titulo: "2. Descritores Foco de Atenção",
         campo: "aprendizagensNaoConsolidadas",
         aplicado: true,
         preservado: false,
@@ -742,7 +742,7 @@ export async function gerarSugestaoGuiaCompleto(
     } else {
       relatorio.push({
         idAba: "diagnostico",
-        titulo: "2. Diagnóstico e Recomposição",
+        titulo: "2. Descritores Foco de Atenção",
         campo: "aprendizagensNaoConsolidadas",
         aplicado: false,
         preservado: true,

@@ -1639,7 +1639,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
                       {infoHistorica.motivoAviso}
                     </p>
                     <div className="mt-2 p-2 bg-white/80 rounded-lg border border-amber-200/80 text-[11px] text-amber-900">
-                      <strong>Orientação para o planejamento:</strong> Utilize o campo de texto livre abaixo (<em>"Texto de Aprendizagens Não Consolidadas"</em>) para descrever as habilidades prioritárias observadas nas semanas de acolhimento e nivelamento inicial dos estudantes.
+                      <strong>Orientação para o planejamento:</strong> Utilize o campo de texto livre abaixo (<em>"Descritores Foco de Atenção"</em>) para descrever as habilidades prioritárias observadas nas semanas de acolhimento e nivelamento inicial dos estudantes.
                     </div>
                   </div>
                 </div>
@@ -2309,7 +2309,7 @@ export const DiagnosticModule: React.FC<DiagnosticModuleProps> = ({
       {/* Caixa de Texto que migra para o DOCX */}
       <div>
         <label className="block text-xs font-semibold text-slate-600 uppercase mb-2">
-          Texto de Aprendizagens Não Consolidadas:
+          Descritores Foco de Atenção:
         </label>
         <textarea
           rows={8}
